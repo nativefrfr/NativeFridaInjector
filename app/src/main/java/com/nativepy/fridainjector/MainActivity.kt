@@ -26,6 +26,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -137,9 +138,7 @@ private fun Rail(current: Tab, onSelect: (Tab) -> Unit) {
             .border(BorderStroke(1.dp, Line)).padding(vertical = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(Brand), contentAlignment = Alignment.Center) {
-            Text("N", color = Color.White, fontWeight = FontWeight.Black, fontSize = 22.sp)
-        }
+        Image(painterResource(R.drawable.logo), "NFI", Modifier.size(44.dp).clip(RoundedCornerShape(13.dp)))
         Spacer(Modifier.height(4.dp))
         Text("NFI", style = TextStyle(brush = Brand), fontWeight = FontWeight.Black, fontSize = 13.sp)
         Spacer(Modifier.height(16.dp))
@@ -673,9 +672,7 @@ private fun CreditsScreen() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        Box(Modifier.size(72.dp).clip(RoundedCornerShape(20.dp)).background(Brand), contentAlignment = Alignment.Center) {
-            Text("N", color = Color.White, fontWeight = FontWeight.Black, fontSize = 40.sp)
-        }
+        Image(painterResource(R.drawable.logo), "NativeFridaInjector", Modifier.size(84.dp).clip(RoundedCornerShape(22.dp)))
         Spacer(Modifier.height(16.dp))
         Text("NativeFridaInjector", style = TextStyle(brush = Brand), fontSize = 30.sp, fontWeight = FontWeight.Black)
         Text("a frida executor for Quest 3", color = Text2)
