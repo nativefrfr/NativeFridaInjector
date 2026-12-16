@@ -1,0 +1,41 @@
+# NativeFridaInjector
+
+A Frida script loader / executor for the **Meta Quest 3** (Android). Pair with the
+headset's own Wireless Debugging bridge — **no PC required** — then spawn a game with your
+scripts loaded from the first frame, or inject into it while it's running.
+
+Made by **Native.py** · Discord `Native.py` (`1340057337251237948`)
+
+## Features
+- On-device **wireless ADB** pairing (LADB-style, via [libadb-android]) — guided setup, no computer.
+- Load unlimited **`.js` / `.ts`** scripts, reorder them, toggle each on/off. `.ts` is transpiled best-effort.
+- Add scripts from **Pastebin / GitHub raw / gist** links — downloaded with a "are you sure?" preview before trusting.
+- Executor box to paste-and-run code on top of your library.
+- **App browser** with icons — pick the target game to spawn or attach to.
+- Optional **frida-il2cpp-bridge** (Unity games) — prepended automatically. Only works when the game's IL2CPP symbols match the bridge build.
+- Two modes: **frida-gadget** (no root) or **root** (`frida-inject` via `su`).
+- **In-app updates** — checks GitHub Releases on launch and offers to install new versions.
+
+## Install
+Sideload the APK from [Releases](../../releases/latest):
+```
+adb install -r app-debug.apk
+```
+No special flags needed.
+
+## Setup (in-app)
+1. Meta Quest phone app → enable **Developer Mode** for the headset.
+2. Headset → Settings → System → Developer → **Wireless debugging** → on.
+3. **Pair device with pairing code** → enter the port + code in the app's Setup tab.
+4. Read the device's connect port and press **Connect** (or Auto / mDNS).
+5. Pick a target in **Apps**, add scripts in **Scripts**, then **Launch** or **Execute** in **Run**.
+
+## Build
+Android Studio, or:
+```
+./gradlew assembleDebug
+```
+
+> For use only on apps and devices you own or are authorised to test.
+
+[libadb-android]: https://github.com/MuntashirAkon/libadb-android
