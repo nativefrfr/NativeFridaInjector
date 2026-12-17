@@ -19,7 +19,7 @@ Made by **Native.py** · Discord `Native.py` (`1340057337251237948`)
 ## Install
 Sideload the APK from [Releases](../../releases/latest):
 ```
-adb install -r app-debug.apk
+adb install -r NativeLoader.apk
 ```
 No special flags needed.
 
