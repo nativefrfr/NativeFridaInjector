@@ -725,10 +725,15 @@ private fun queryName(ctx: android.content.Context, uri: Uri): String {
     return name
 }
 
-/** Opens the Settings app's App-info page; the user taps "Launch app" to open Settings (reliable on Quest). */
+/**
+ * Quest's ACTION_SETTINGS opens Meta's Horizon settings; the AOSP Settings with
+ * Developer options / Wireless debugging is com.android.settings. Open its App-info
+ * page so the user taps "Launch app" to reach it (direct launch is often blocked).
+ */
 private fun openAndroidSettings(ctx: android.content.Context) {
-    val pkg = Intent(Settings.ACTION_SETTINGS).resolveActivity(ctx.packageManager)?.packageName
-    val intent = if (pkg != null) Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg"))
-    else Intent(Settings.ACTION_SETTINGS)
-    runCatching { ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    runCatching {
+        ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:com.android.settings")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }.onFailure {
+        runCatching { ctx.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
 }
