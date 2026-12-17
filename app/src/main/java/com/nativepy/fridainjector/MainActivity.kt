@@ -559,7 +559,7 @@ private fun SetupScreen() {
 
         Row(Modifier.padding(start = 40.dp, bottom = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             SoftButton("Open Android Settings", tint = Amber) { openAndroidSettings(ctx) }
-            Text("then tap \"Launch app\"", color = Text3, fontSize = 12.sp)
+            Text("opens Android's settings — go to System → Developer", color = Text3, fontSize = 12.sp)
         }
 
         StepCard(4, "Pair", "One time only. Enter the pairing port + code from step 3.") {
@@ -726,14 +726,16 @@ private fun queryName(ctx: android.content.Context, uri: Uri): String {
 }
 
 /**
- * Quest's ACTION_SETTINGS opens Meta's Horizon settings; the AOSP Settings with
- * Developer options / Wireless debugging is com.android.settings. Open its App-info
- * page so the user taps "Launch app" to reach it (direct launch is often blocked).
+ * On Quest the ACTION_SETTINGS action resolves to Meta's Horizon settings. Launch the
+ * AOSP Settings activity by explicit component instead (the in-app form of Singularity's
+ * `am start -n com.android.settings/.Settings`), which skips action resolution. Falls
+ * back to the app-info page, then the plain action, if the component can't be started.
  */
 private fun openAndroidSettings(ctx: android.content.Context) {
-    runCatching {
-        ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:com.android.settings")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }.onFailure {
-        runCatching { ctx.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-    }
+    val intents = listOf(
+        Intent().setClassName("com.android.settings", "com.android.settings.Settings"),
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:com.android.settings")),
+        Intent(Settings.ACTION_SETTINGS),
+    )
+    for (i in intents) if (runCatching { ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess) return
 }
