@@ -10,8 +10,8 @@ android {
         applicationId = "com.nativepy.fridainjector"
         minSdk = 30 // wireless debugging needs Android 11+
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.7"
+        versionCode = 9
+        versionName = "1.8"
     }
     buildFeatures { compose = true }
     packaging { resources.excludes += setOf("META-INF/*") }

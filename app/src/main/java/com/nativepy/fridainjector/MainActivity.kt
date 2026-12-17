@@ -330,7 +330,6 @@ private fun Rail(current: Tab, onSelect: (Tab) -> Unit) {
 
 @Composable
 private fun RunScreen(editor: String, onEditor: (String) -> Unit, goto: (Tab) -> Unit) {
-    val ready = NFI.connected && NFI.target.isNotBlank()
     var gadgetNotice by remember { mutableStateOf(false) }
 
     Page("Run") {
@@ -345,13 +344,13 @@ private fun RunScreen(editor: String, onEditor: (String) -> Unit, goto: (Tab) ->
                 }
 
                 Spacer(Modifier.height(16.dp))
-                FillButton("Launch with scripts", Modifier.fillMaxWidth(), enabled = ready && !NFI.busy, icon = Icons.Filled.PlayArrow) {
+                FillButton("Launch with scripts", Modifier.fillMaxWidth(), icon = Icons.Filled.PlayArrow) {
                     if (NFI.mode == "root") NFI.launch(editor) else gadgetNotice = true
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SoftButton("Inject", Modifier.weight(1f), enabled = ready && !NFI.busy) { NFI.execute(editor) }
-                    SoftButton("Stop", Modifier.weight(1f), enabled = NFI.connected, tint = Danger) { NFI.kill() }
+                    SoftButton("Inject", Modifier.weight(1f)) { NFI.execute(editor) }
+                    SoftButton("Stop", Modifier.weight(1f), tint = Danger) { NFI.kill() }
                 }
                 Text(
                     "Inject attaches to the game while it's already running.",
@@ -359,7 +358,7 @@ private fun RunScreen(editor: String, onEditor: (String) -> Unit, goto: (Tab) ->
                 )
 
                 Spacer(Modifier.height(26.dp))
-                DelayedLaunch(ready) { NFI.launchDelayed(editor, NFI.injectDelay) }
+                DelayedLaunch { NFI.launchDelayed(editor, NFI.injectDelay) }
 
                 Spacer(Modifier.height(26.dp))
                 Heading("Extra code")
@@ -416,7 +415,7 @@ private fun RunScreen(editor: String, onEditor: (String) -> Unit, goto: (Tab) ->
 }
 
 /** Third run option: start the game clean, wait N seconds, then inject. */
-@Composable private fun DelayedLaunch(ready: Boolean, onGo: () -> Unit) {
+@Composable private fun DelayedLaunch(onGo: () -> Unit) {
     Row(verticalAlignment = Alignment.Bottom) {
         Heading("Launch, then inject later", Modifier.weight(1f))
         Text("${NFI.injectDelay}s", color = Amber, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 22.sp, modifier = Modifier.padding(bottom = 8.dp))
@@ -433,9 +432,9 @@ private fun RunScreen(editor: String, onEditor: (String) -> Unit, goto: (Tab) ->
         SoftButton("+", enabled = NFI.injectDelay < 100, big = true) { NFI.injectDelay += 1 }
     }
     if (NFI.countdown > 0)
-        SoftButton("Injecting in ${NFI.countdown}s. Press Stop to cancel.", Modifier.fillMaxWidth(), enabled = false) {}
+        SoftButton("Injecting in ${NFI.countdown}s. Tap to cancel.", Modifier.fillMaxWidth(), tint = Danger) { NFI.cancelDelayed() }
     else
-        SoftButton("Launch, inject after ${NFI.injectDelay}s", Modifier.fillMaxWidth(), enabled = ready && !NFI.busy, tint = Amber) { onGo() }
+        SoftButton("Launch, inject after ${NFI.injectDelay}s", Modifier.fillMaxWidth(), tint = Amber) { onGo() }
 }
 
 /* ------------------------------ SCRIPTS -------------------------------- */
@@ -690,13 +689,29 @@ private fun SetupScreen(onReady: () -> Unit) {
                     if (!NFI.connected || showSteps) {
                         Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                             field("Port, like 5555", connPort, Modifier.weight(1f), numeric = true) { connPort = it.filter(Char::isDigit) }
-                            FillButton("Connect", enabled = !NFI.busy && connPort.isNotBlank()) { NFI.task("Connect") { NFI.connect(connPort.toIntOrNull()) } }
-                            SoftButton("Auto", enabled = !NFI.busy, tint = Amber) { NFI.task("Auto-connect") { NFI.connect(null) } }
+                            FillButton("Connect") { NFI.task("Connect") { NFI.connect(connPort.toIntOrNull()) } }
+                            SoftButton("Auto", tint = Amber) { NFI.task("Auto-connect") { NFI.connect(null) } }
                         }
                         Text(
-                            "Auto tries your last port, then 5555, then Wireless debugging. The headset may ask you to allow this app the first time.",
+                            "Auto tries your last port, then 5555, then Wireless debugging. The headset may ask you to allow this app the first time. On a second Quest account, connect on your main account first and share it from there.",
                             color = Text3, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(top = 10.dp),
                         )
+                    }
+                }
+
+                if (NFI.connected) {
+                    Spacer(Modifier.height(16.dp))
+                    Card(Modifier.fillMaxWidth()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text("Other Quest accounts", color = Text1, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                                Text(
+                                    "Other accounts can't show the allow prompt. Share this connection so the app there can connect too.",
+                                    color = Text2, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            SoftButton("Share with other accounts", tint = Amber) { NFI.shareKey() }
+                        }
                     }
                 }
 
@@ -714,7 +729,7 @@ private fun SetupScreen(onReady: () -> Unit) {
                         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                             field("Port", pairPort, Modifier.weight(1f), numeric = true) { pairPort = it.filter(Char::isDigit) }
                             field("Code", pairCode, Modifier.weight(1f), numeric = true) { pairCode = it.filter(Char::isDigit) }
-                            FillButton("Pair", enabled = !NFI.busy && pairPort.isNotBlank() && pairCode.isNotBlank()) {
+                            FillButton("Pair", enabled = pairPort.isNotBlank() && pairCode.isNotBlank()) {
                                 pairPort.toIntOrNull()?.let { p -> NFI.task("Pair") { NFI.pair(p, pairCode) } }
                             }
                         }
@@ -727,13 +742,13 @@ private fun SetupScreen(onReady: () -> Unit) {
                 Heading("How to inject")
                 ModeRow("Gadget", "No root. The game APK has to be repacked with frida-gadget.", NFI.mode == "gadget") { NFI.mode = "gadget" }
                 Spacer(Modifier.height(8.dp))
-                ModeRow("frida-server", "Needs root. Injects with frida-inject through su.", NFI.mode == "root") { NFI.mode = "root" }
+                ModeRow("frida-server", "Injects through a frida-server you started as root. adb needs no root.", NFI.mode == "root") { NFI.mode = "root" }
                 if (NFI.mode == "root") Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    SoftButton("Install frida-inject", enabled = !NFI.busy) { pickInject.launch(arrayOf("*/*")) }
+                    SoftButton("Install frida-inject") { pickInject.launch(arrayOf("*/*")) }
                     Text(NFI.INJECT_BIN, color = Text3, fontSize = 12.sp, fontFamily = Mono, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 12.dp))
                 }
                 Spacer(Modifier.height(14.dp))
-                SoftButton("Check my setup", Modifier.fillMaxWidth(), enabled = !NFI.busy && NFI.connected) { NFI.checks() }
+                SoftButton("Check my setup", Modifier.fillMaxWidth()) { NFI.checks() }
                 Spacer(Modifier.height(14.dp))
                 Console(Modifier.weight(1f), "Log")
             }

@@ -79,7 +79,8 @@ data class Script(val file: String, val enabled: Boolean) {
 object NFI {
     const val TMP = "/data/local/tmp/nfi"
     const val BUNDLE = "$TMP/bundle.js"
-    const val INJECT_BIN = "/data/local/tmp/frida-inject"
+    const val TMP_ROOT = "/data/local/tmp"
+    const val INJECT_BIN = "$TMP_ROOT/frida-inject"
     const val DISCORD_NAME = "Native.py"
     const val DISCORD_ID = "1340057337251237948"
     val GADGET_CONFIG = """
@@ -157,13 +158,16 @@ object NFI {
         if (log.size > 800) log.removeRange(0, log.size - 800)
     }
 
+    // a count, not a flag: with several tasks at once, the first to finish mustn't clear "working"
+    private val running = java.util.concurrent.atomic.AtomicInteger()
+
     fun task(label: String, quiet: Boolean = false, block: suspend () -> Unit) = scope.launch {
-        main.post { busy = true }
+        running.incrementAndGet(); main.post { busy = running.get() > 0 }
         try { block() } catch (e: CancellationException) {
             print("[*] $label cancelled.")
         } catch (e: Throwable) {
             if (!quiet) print("[!] $label failed: ${e.message ?: e.javaClass.simpleName}")
-        } finally { main.post { busy = false } }
+        } finally { running.decrementAndGet(); main.post { busy = running.get() > 0 } }
     }
 
     // ---------- settings ----------
@@ -178,7 +182,17 @@ object NFI {
 
     // ---------- ADB ----------
 
-    private fun mgr(): AdbMgr { if (!::adb.isInitialized) adb = AdbMgr(ctx); return adb }
+    private var keyStamp = 0L
+    private fun mgr(): AdbMgr {
+        val key = File(ctx.filesDir, "adb.key")
+        // shareKey() on another Quest account may have replaced our key file: load the new one
+        if (!::adb.isInitialized || key.lastModified() != keyStamp) {
+            if (::adb.isInitialized) { runCatching { adb.close() }; connected = false }
+            adb = AdbMgr(ctx)
+            keyStamp = key.lastModified()
+        }
+        return adb
+    }
 
     fun pair(port: Int, code: String) {
         val ok = mgr().pair("127.0.0.1", port, code.trim())
@@ -203,7 +217,11 @@ object NFI {
         }
         if (port == null && !m.isConnected) { print("[*] Looking for Wireless debugging..."); m.connectTls(ctx, 6000) }
         connected = m.isConnected // connect() returns false when already connected, so ask the connection
-        print(if (connected) "[+] ADB connected." else "[!] Could not connect. Is Wireless debugging on, or did you run adb tcpip?")
+        print(
+            if (connected) "[+] ADB connected."
+            else "[!] Could not connect. Is Wireless debugging on, or did you run adb tcpip? " +
+                "On a second Quest account the allow prompt can't show: connect on your main account and use Share with other accounts there."
+        )
     }
 
     /**
@@ -213,7 +231,11 @@ object NFI {
      */
     fun shell(cmd: String): String {
         check(connected) { "ADB not connected (see Setup)" }
-        return mgr().openStream("shell:$cmd; echo $SHELL_END").use { readToMarker(it.openInputStream().bufferedReader()) }
+        val s = mgr().openStream("shell:$cmd; echo $SHELL_END")
+        // registered so Stop can close it: a command stuck after a game crash then fails instead of hanging forever
+        synchronized(streams) { streams += s }
+        try { return s.use { readToMarker(it.openInputStream().bufferedReader()) } }
+        finally { synchronized(streams) { streams -= s } }
     }
 
     /** Runs a long-lived command and pipes its output into the console. */
@@ -316,10 +338,29 @@ object NFI {
     }
 
     /** Copies the bundle to /data/local/tmp where both su and the gadget can read it. */
-    private fun stage(js: String) {
-        val f = File(ext, "bundle.js").apply { writeText(js) }
-        val out = shell("mkdir -p $TMP && cp '${f.absolutePath}' $BUNDLE && chmod 755 $TMP && chmod 644 $BUNDLE && echo OK")
-        check(out.contains("OK")) { "Could not stage bundle: ${out.trim()}" }
+    private fun stage(js: String) = synchronized(uploadLock) { // also guards the local bundle.js
+        shell("mkdir -p $TMP && chmod 755 $TMP")
+        upload(File(ext, "bundle.js").apply { writeText(js) }, BUNDLE)
+        shell("chmod 644 $BUNDLE")
+    }
+
+    /**
+     * Puts [f] at [dest] on the headset. The adb shell can only read the main Quest account's
+     * storage, so on any other account cp fails with "Permission denied"; then the bytes go
+     * through the adb connection itself. Written to .part and renamed, so the gadget's
+     * on_change reload never sees half a bundle.
+     */
+    private val uploadLock = Any()
+
+    // one at a time: buttons never lock, so two presses would interleave chunks in the same .part file
+    private fun upload(f: File, dest: String) = synchronized(uploadLock) {
+        val part = "$dest.part"
+        if (!shell("cp '${f.absolutePath}' '$part' 2>/dev/null && echo OK").contains("OK")) {
+            shell(": > '$part'")
+            for (cmd in pushCommands(f.readBytes(), part)) shell(cmd)
+        }
+        val size = shell("mv '$part' '$dest' && wc -c < '$dest'").trim()
+        check(size == f.length().toString()) { "Could not copy ${f.name} to the headset (got ${size.take(80)})" }
     }
 
     private fun needTarget() = check(target.isNotEmpty()) { "Pick a target game first" }
@@ -330,10 +371,10 @@ object NFI {
         val js = bundle(editor)
         stage(js)
         if (mode == "root") {
+            needServer()
             val pid = shell("pidof $target").trim().split(" ").firstOrNull().orEmpty()
             check(pid.isNotEmpty()) { "$target is not running. Use Launch instead." }
-            print("[*] Injecting into $target (pid $pid)...")
-            stream("su -c '$INJECT_BIN -p $pid -s $BUNDLE'", "inject")
+            inject(pid)
         } else {
             print("[*] Bundle updated, gadget will hot-reload it (${js.length} bytes).")
             ensureLogcat()
@@ -343,11 +384,17 @@ object NFI {
     /** Kill + relaunch the game with every enabled script loaded from the first frame. */
     fun launch(editor: String?) = task("Launch") {
         needTarget()
+        if (mode == "root") needServer()
         stage(bundle(editor))
         shell("am force-stop $target")
         if (mode == "root") {
-            print("[*] Spawning $target with scripts...")
-            stream("su -c '$INJECT_BIN -f $target -s $BUNDLE'", "inject")
+            // start it ourselves, not frida's -f spawn: that can open the game on the main Quest account
+            startApp()
+            print("[*] Launched $target; injecting as soon as it starts...")
+            val pid = shell("i=0; until pidof $target >/dev/null || [ \$i -ge 150 ]; do sleep 0.1; i=\$((i+1)); done; pidof $target")
+                .trim().split(" ").firstOrNull().orEmpty()
+            check(pid.isNotEmpty()) { "$target didn't start within 15s" }
+            inject(pid)
         } else {
             ensureLogcat()
             startApp()
@@ -360,6 +407,7 @@ object NFI {
         delayed?.cancel()
         delayed = task("Delayed inject") {
             needTarget()
+            if (mode == "root") needServer()
             val js = bundle(editor)
             // gadget loads whatever is staged at start: give it a no-op, then swap the real bundle in (on_change reload)
             if (mode != "root") stage("// NFI: waiting for delayed inject\n")
@@ -374,8 +422,7 @@ object NFI {
             if (mode == "root") {
                 val pid = shell("pidof $target").trim().split(" ").firstOrNull().orEmpty()
                 check(pid.isNotEmpty()) { "$target is not running (did it close?)" }
-                print("[*] Injecting into $target (pid $pid)...")
-                stream("su -c '$INJECT_BIN -p $pid -s $BUNDLE'", "inject")
+                inject(pid)
             } else print("[*] Bundle handed to the gadget (${js.length} bytes).")
         }
     }
@@ -386,10 +433,25 @@ object NFI {
         else shell("monkey -p $target 1")
     }
 
+    /** frida-inject talks to the running frida-server, which already has root, so adb itself needs none. */
+    private fun needServer() {
+        check(shell("pidof frida-server").isNotBlank()) { "frida-server isn't running. Start it as root, then try again." }
+        if (!shell("[ -x $INJECT_BIN ] && echo OK").contains("OK")) autoInstallInject()
+    }
+
+    // -D socket = the frida-server on 127.0.0.1:27042
+    private fun inject(pid: String) {
+        print("[*] Injecting into $target (pid $pid) through frida-server...")
+        stream("$INJECT_BIN -D socket -p $pid -s $BUNDLE", "inject")
+    }
+
+    fun cancelDelayed() { delayed?.cancel() }
+
     fun kill() = task("Stop") {
         delayed?.cancel()
         synchronized(streams) { streams.toList() }.forEach { runCatching { it.close() } }
-        if (mode == "root") shell("su -c 'pkill -f frida-inject'")
+        // the plain pkill also clears our own su calls still waiting for Magisk; timeout so Stop itself can't hang there
+        if (mode == "root") shell("pkill -f frida-inject")
         if (target.isNotEmpty()) shell("am force-stop $target")
         logcatOn = false
         print("[*] Stopped injector and closed $target.")
@@ -404,16 +466,83 @@ object NFI {
 
     // ---------- setup helpers ----------
 
+    /**
+     * Downloads frida-inject from Frida's GitHub releases: the same version as the headset's
+     * frida-server so scripts behave the same, else the latest release.
+     */
+    private fun autoInstallInject() {
+        val server = Regex("\\d+\\.\\d+\\.\\d+").find(shell("$TMP_ROOT/frida-server --version 2>/dev/null"))?.value
+        val version = server ?: latestFridaVersion()
+        val url = fridaInjectUrl(version, android.os.Build.SUPPORTED_ABIS[0])
+        print("[*] frida-inject is missing; downloading $version...")
+        val xz = File(ext, "frida-inject.xz")
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 15000; c.readTimeout = 30000
+        c.setRequestProperty("User-Agent", "NativeFridaInjector")
+        try {
+            check(c.responseCode == 200) { "Couldn't download frida-inject $version (HTTP ${c.responseCode})" }
+            c.inputStream.use { inp -> xz.outputStream().use { inp.copyTo(it) } }
+        } finally { c.disconnect() }
+        print("[*] Copying it to the headset (${xz.length() / 1_000_000} MB; can take a minute on a second Quest account)...")
+        synchronized(uploadLock) { upload(xz, "$INJECT_BIN.xz") }
+        xz.delete()
+        val out = shell("xzcat $INJECT_BIN.xz > $INJECT_BIN.new && chmod 755 $INJECT_BIN.new && mv $INJECT_BIN.new $INJECT_BIN; " +
+            "rm -f $INJECT_BIN.xz $INJECT_BIN.new; $INJECT_BIN --version 2>&1")
+        check(out.contains(version)) { "frida-inject didn't install: ${out.trim().take(120)}" }
+        print("[+] frida-inject $version installed.")
+    }
+
+    private fun latestFridaVersion(): String {
+        val c = URL("https://api.github.com/repos/frida/frida/releases/latest").openConnection() as HttpURLConnection
+        c.connectTimeout = 15000; c.readTimeout = 15000
+        c.setRequestProperty("User-Agent", "NativeFridaInjector")
+        try {
+            check(c.responseCode == 200) { "Couldn't look up the latest Frida (HTTP ${c.responseCode})" }
+            return org.json.JSONObject(c.inputStream.bufferedReader().readText()).getString("tag_name")
+        } finally { c.disconnect() }
+    }
+
     fun installInject(bin: ByteArray) = task("Install frida-inject") {
-        val f = File(ext, "frida-inject").apply { writeBytes(bin) }
-        print(shell("cp '${f.absolutePath}' $INJECT_BIN && chmod 755 $INJECT_BIN && $INJECT_BIN --version 2>&1").trim()
+        synchronized(uploadLock) { upload(File(ext, "frida-inject").apply { writeBytes(bin) }, INJECT_BIN) }
+        print(shell("chmod 755 $INJECT_BIN && $INJECT_BIN --version 2>&1").trim()
             .let { "[+] frida-inject installed: $it" })
+    }
+
+    /**
+     * Quest can only show the "Allow debugging?" prompt on the main account, so the app on other
+     * accounts can't get its own key approved. Copy this copy's approved key into theirs. run-as
+     * works because the app is debuggable; the key goes app-to-app through a pipe, never to a shared file.
+     */
+    fun shareKey() = task("Share connection") {
+        val pkg = ctx.packageName
+        val me = ctx.applicationInfo.uid / 100_000
+        val others = Regex("UserInfo\\{(\\d+):").findAll(shell("pm list users")).map { it.groupValues[1].toInt() }.filter { it != me }.toList()
+        var shared = 0
+        for (u in others) {
+            if (!shell("pm list packages --user $u $pkg").contains("package:$pkg")) continue
+            // Quest stops an account when you switch away, and a stopped account's app storage
+            // doesn't exist to run-as. Start it in the background and wait (up to 20s) for its storage.
+            val ready = shell(
+                "am start-user $u >/dev/null 2>&1; i=0; until run-as $pkg --user $u true 2>/dev/null; do " +
+                    "i=\$((i+1)); [ \$i -ge 20 ] && break; sleep 1; done; run-as $pkg --user $u true 2>/dev/null && echo READY"
+            )
+            if (!ready.contains("READY")) {
+                print("[!] Couldn't open account $u's storage. If it has a PIN, switch to it once, come back and try again.")
+                continue
+            }
+            val out = shell(
+                "ok=OK; for f in adb.key adb.crt; do run-as $pkg --user $me cat files/\$f | " +
+                    "run-as $pkg --user $u sh -c \"cat > files/\$f\" || ok=FAIL; done; echo \$ok"
+            )
+            if (out.trim().endsWith("OK")) { shared++; print("[+] Shared with Quest account $u.") }
+            else print("[!] Couldn't share with account $u: ${out.trim().take(120)}")
+        }
+        print(if (others.isEmpty()) "[*] No other accounts on this headset." else "[*] Shared with $shared account(s). Open the app there and press Auto.")
     }
 
     fun checks() = task("Checks") {
         print("[*] Running checks...")
         print("  adb shell user: " + shell("id -un").trim())
-        print("  root (su): " + shell("su -c id 2>&1 || echo none").trim().take(80))
         print("  frida-inject: " + shell("$INJECT_BIN --version 2>&1 || echo missing").trim().take(80))
         print("  frida-server: " + shell("pidof frida-server || echo not running").trim())
         if (target.isNotEmpty()) print("  $target pid: " + shell("pidof $target || echo not running").trim())
@@ -429,4 +558,21 @@ fun readToMarker(r: java.io.BufferedReader): String = buildString {
         if (line.endsWith(SHELL_END)) { append(line.removeSuffix(SHELL_END)); break }
         append(line).append('\n')
     }
+}
+
+/**
+ * Shell commands that append [bytes] to [path], base64 in chunks. 64 KB keeps each command well
+ * under Linux's 128 KB limit for one argument; a multiple of 4 lets every chunk decode on its own.
+ */
+fun pushCommands(bytes: ByteArray, path: String): List<String> =
+    java.util.Base64.getEncoder().encodeToString(bytes).chunked(65_536)
+        .map { "echo '$it' | base64 -d >> '$path'" }
+
+/** Frida's release asset for [version] on an Android [abi] (Build.SUPPORTED_ABIS name). */
+fun fridaInjectUrl(version: String, abi: String): String {
+    val arch = when (abi) {
+        "arm64-v8a" -> "arm64"; "armeabi-v7a" -> "arm"; "x86_64" -> "x86_64"; "x86" -> "x86"
+        else -> error("No frida-inject build for $abi")
+    }
+    return "https://github.com/frida/frida/releases/download/$version/frida-inject-$version-android-$arch.xz"
 }
