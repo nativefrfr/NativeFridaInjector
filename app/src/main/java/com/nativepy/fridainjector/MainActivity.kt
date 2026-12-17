@@ -559,7 +559,7 @@ private fun SetupScreen() {
 
         Row(Modifier.padding(start = 40.dp, bottom = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             SoftButton("Open Android Settings", tint = Amber) { openAndroidSettings(ctx) }
-            Text("opens Android's settings — go to System → Developer", color = Text3, fontSize = 12.sp)
+            Text("tap \"Launch app\" there, then System → Developer", color = Text3, fontSize = 12.sp)
         }
 
         StepCard(4, "Pair", "One time only. Enter the pairing port + code from step 3.") {
@@ -726,16 +726,17 @@ private fun queryName(ctx: android.content.Context, uri: Uri): String {
 }
 
 /**
- * On Quest the ACTION_SETTINGS action resolves to Meta's Horizon settings. Launch the
- * AOSP Settings activity by explicit component instead (the in-app form of Singularity's
- * `am start -n com.android.settings/.Settings`), which skips action resolution. Falls
- * back to the app-info page, then the plain action, if the component can't be started.
+ * Quest routes settings intents (ACTION_SETTINGS and even the app-details action) to
+ * Meta's Horizon settings. So resolve the app-details handlers and pin the one in the
+ * AOSP com.android.settings package (Singularity's pre-root method): that opens real
+ * Android's App-info page, where "Launch app" enters AOSP Settings -> Developer options.
  */
 private fun openAndroidSettings(ctx: android.content.Context) {
-    val intents = listOf(
-        Intent().setClassName("com.android.settings", "com.android.settings.Settings"),
-        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:com.android.settings")),
-        Intent(Settings.ACTION_SETTINGS),
-    )
-    for (i in intents) if (runCatching { ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess) return
+    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:com.android.settings"))
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    ctx.packageManager.queryIntentActivities(intent, 0)
+        .firstOrNull { it.activityInfo.packageName == "com.android.settings" }
+        ?.let { intent.setClassName(it.activityInfo.packageName, it.activityInfo.name) }
+    runCatching { ctx.startActivity(intent) }
+        .onFailure { runCatching { ctx.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
 }
