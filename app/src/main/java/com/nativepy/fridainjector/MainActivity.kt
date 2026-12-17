@@ -9,55 +9,94 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
-/* --- warm graphite palette: amber = action, sage = connected/log, no gradients --- */
+/* Warm graphite. Surfaces are separated by tone, not outlines; amber is the only accent. */
 
-private val Amber = Color(0xFFE2A64E)   // interactive / active / primary
-private val Sage = Color(0xFF8FB98C)    // connected / success
-private val Term = Color(0xFFA4B79A)    // console text
-private val Warn = Color(0xFFD98A4E)    // caution
-private val Danger = Color(0xFFD9756B)  // destructive / error
-private val Bg = Color(0xFF121113)       // app background
-private val Panel = Color(0xFF1A181B)    // card surface
-private val PanelHi = Color(0xFF232025)  // raised / hover
-private val Line = Color(0xFF302C32)     // hairline border
-private val Text1 = Color(0xFFECEAE6)    // primary text
-private val Text2 = Color(0xFF9C978F)    // secondary text
-private val Text3 = Color(0xFF635E5A)    // faint text
+private val Amber = Color(0xFFE8A951)
+private val Sage = Color(0xFF93BC8F)
+private val Danger = Color(0xFFE07A6F)
+private val Warn = Color(0xFFE0975A)
+private val RailBg = Color(0xFF0E0D0F)
+private val Bg = Color(0xFF141315)
+private val Surf = Color(0xFF1D1B1E)
+private val Surf2 = Color(0xFF28252A)
+private val Line = Color(0xFF2E2B30)
+private val Sink = Color(0xFF0C0B0D)
+private val Text1 = Color(0xFFEEEBE6)
+private val Text2 = Color(0xFFADA79F)
+private val Text3 = Color(0xFF79736D)
+private val Code = Color(0xFFB4C7A9)
 private val Mono = FontFamily.Monospace
+
+// Quest panels are aimed at with a controller ray or a hand: keep every target at least this tall.
+private val Hit = 52.dp
 
 private val Scheme = darkColorScheme(
     primary = Amber, onPrimary = Bg, secondary = Sage, onSecondary = Bg,
-    background = Bg, onBackground = Text1, surface = Panel, onSurface = Text1,
-    surfaceVariant = PanelHi, onSurfaceVariant = Text2, error = Danger, outline = Line,
+    background = Bg, onBackground = Text1, surface = Surf, onSurface = Text1,
+    surfaceVariant = Surf2, onSurfaceVariant = Text2, error = Danger, outline = Line,
 )
 
 class MainActivity : ComponentActivity() {
@@ -70,7 +109,10 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Tab(val label: String) { RUN("Run"), SCRIPTS("Scripts"), APPS("Apps"), SETUP("Setup"), CREDITS("Credits") }
+private enum class Tab(val label: String, val icon: ImageVector) {
+    RUN("Run", Icons.Filled.PlayArrow), SCRIPTS("Scripts", Icons.AutoMirrored.Filled.List),
+    APPS("Apps", Icons.Filled.Home), SETUP("Setup", Icons.Filled.Build), ABOUT("About", Icons.Filled.Info),
+}
 
 /* -------------------------------- shell -------------------------------- */
 
@@ -78,18 +120,20 @@ private enum class Tab(val label: String) { RUN("Run"), SCRIPTS("Scripts"), APPS
 private fun App() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var tab by remember { mutableStateOf(if (NFI.connected) Tab.RUN else Tab.SETUP) }
+    var tab by rememberSaveable { mutableStateOf(if (NFI.connected) Tab.RUN else Tab.SETUP) }
+    // Hoisted so the extra code survives a trip to Apps/Scripts and back.
+    var editor by rememberSaveable { mutableStateOf("") }
     LaunchedEffect(Unit) { runCatching { Updater.check(ctx) } }
 
-    Row(Modifier.fillMaxSize().background(Bg)) {
+    Row(Modifier.fillMaxSize().background(Bg).safeDrawingPadding()) {
         Rail(tab) { tab = it }
-        Box(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 28.dp, vertical = 24.dp)) {
+        Box(Modifier.weight(1f).fillMaxHeight().padding(start = 32.dp, end = 24.dp, top = 18.dp, bottom = 24.dp)) {
             when (tab) {
-                Tab.RUN -> RunScreen { tab = it }
+                Tab.RUN -> RunScreen(editor, { editor = it }) { tab = it }
                 Tab.SCRIPTS -> ScriptsScreen()
-                Tab.APPS -> AppsScreen()
-                Tab.SETUP -> SetupScreen()
-                Tab.CREDITS -> CreditsScreen()
+                Tab.APPS -> AppsScreen { tab = Tab.RUN }
+                Tab.SETUP -> SetupScreen { tab = Tab.RUN }
+                Tab.ABOUT -> AboutScreen()
             }
         }
     }
@@ -100,224 +144,298 @@ private fun App() {
 
 @Composable
 private fun Rail(current: Tab, onSelect: (Tab) -> Unit) {
-    Column(
-        Modifier.fillMaxHeight().width(124.dp).background(Panel).border(BorderStroke(1.dp, Line)),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Spacer(Modifier.height(20.dp))
-        Image(painterResource(R.drawable.logo), "NFI", Modifier.size(40.dp).clip(RoundedCornerShape(11.dp)).border(BorderStroke(1.dp, Line), RoundedCornerShape(11.dp)))
-        Spacer(Modifier.height(10.dp))
-        Text("NFI", color = Text2, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 4.sp)
-        Spacer(Modifier.height(24.dp))
+    Column(Modifier.fillMaxHeight().width(176.dp).background(RailBg).padding(horizontal = 12.dp)) {
+        Spacer(Modifier.height(22.dp))
+        Image(painterResource(R.drawable.logo), "NativeFridaInjector", Modifier.padding(start = 10.dp).size(40.dp).clip(RoundedCornerShape(11.dp)))
+        Spacer(Modifier.height(26.dp))
         Tab.entries.forEach { t ->
             val sel = current == t
+            val shape = RoundedCornerShape(14.dp)
             Row(
-                Modifier.fillMaxWidth().height(42.dp)
-                    .then(if (sel) Modifier.background(PanelHi) else Modifier)
-                    .clickable { onSelect(t) },
+                Modifier.fillMaxWidth().padding(vertical = 2.dp).height(Hit)
+                    .clip(shape).background(if (sel) Surf2 else Color.Transparent)
+                    .press(shape) { onSelect(t) }.padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.width(3.dp).fillMaxHeight().background(if (sel) Amber else Color.Transparent))
-                Spacer(Modifier.width(15.dp))
-                Text(
-                    t.label.uppercase(), fontFamily = Mono, fontSize = 11.sp, letterSpacing = 1.sp,
-                    color = if (sel) Text1 else Text2, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
-                )
+                Icon(t.icon, null, tint = if (sel) Amber else Text3, modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(14.dp))
+                Text(t.label, fontSize = 16.sp, color = if (sel) Text1 else Text2, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
             }
         }
         Spacer(Modifier.weight(1f))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(7.dp).clip(CircleShape).background(if (NFI.connected) Sage else Text3))
-            Spacer(Modifier.width(6.dp))
-            Text(if (NFI.connected) "LIVE" else "OFF", fontFamily = Mono, fontSize = 10.sp, letterSpacing = 1.sp, color = if (NFI.connected) Sage else Text3)
+        Column(Modifier.padding(start = 14.dp, end = 6.dp, bottom = 22.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(if (NFI.connected) Sage else Text3))
+                Spacer(Modifier.width(10.dp))
+                Text(if (NFI.connected) "Connected" else "Offline", fontSize = 14.sp, color = if (NFI.connected) Sage else Text3)
+            }
+            if (NFI.busy) {
+                Spacer(Modifier.height(12.dp))
+                LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Amber, trackColor = Surf2)
+            }
         }
-        if (NFI.busy) { Spacer(Modifier.height(12.dp)); CircularProgressIndicator(Modifier.size(18.dp), color = Amber, strokeWidth = 2.dp) }
-        Spacer(Modifier.height(18.dp))
     }
 }
 
 /* ----------------------------- shared bits ----------------------------- */
 
-@Composable private fun Header(title: String, sub: String) {
-    Column(Modifier.padding(bottom = 20.dp)) {
-        Text(title, fontSize = 25.sp, fontWeight = FontWeight.Black, color = Text1, letterSpacing = (-0.5).sp)
-        Spacer(Modifier.height(3.dp))
-        Text(sub, fontSize = 13.sp, color = Text2, lineHeight = 18.sp)
+/**
+ * clickable + a visible hover state. Controller rays and hand pointers on Quest hover before they
+ * click, so a ring under the pointer is the main "you're on it" cue.
+ */
+@Composable private fun Modifier.press(shape: Shape, enabled: Boolean = true, ring: Color = Amber, onClick: () -> Unit): Modifier {
+    val src = remember { MutableInteractionSource() }
+    val hovered by src.collectIsHoveredAsState()
+    return this.clip(shape)
+        .then(if (hovered && enabled) Modifier.border(BorderStroke(2.dp, ring.copy(alpha = 0.7f)), shape) else Modifier)
+        .clickable(src, LocalIndication.current, enabled = enabled, role = Role.Button, onClick = onClick)
+}
+
+/** Every screen: title on the left, its actions and the update check on the right. */
+@Composable private fun Page(title: String, actions: @Composable RowScope.() -> Unit = {}, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(bottom = 18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(title, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Text1, letterSpacing = (-0.3).sp, modifier = Modifier.weight(1f))
+            actions()
+            UpdateButton()
+        }
+        content()
     }
 }
 
-@Composable private fun Section(title: String, modifier: Modifier = Modifier) {
-    Row(modifier.fillMaxWidth().padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title.uppercase(), fontFamily = Mono, fontSize = 11.sp, letterSpacing = 1.5.sp, color = Text3, fontWeight = FontWeight.Medium)
-        Spacer(Modifier.width(12.dp))
-        HorizontalDivider(Modifier.weight(1f), color = Line)
-    }
-}
+@Composable private fun UpdateButton() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf<String?>(null) }
+    val spin by rememberInfiniteTransition(label = "spin").animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "spin")
 
-@Composable private fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Surface(modifier, color = Panel, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Line)) {
-        Column(Modifier.padding(16.dp), content = content)
-    }
-}
-
-@Composable private fun FillButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
-    Box(
-        modifier.clip(RoundedCornerShape(9.dp)).background(if (enabled) Amber else PanelHi)
-            .clickable(enabled = enabled) { onClick() }.padding(horizontal = 20.dp, vertical = 11.dp),
-        contentAlignment = Alignment.Center,
-    ) { Text(text, color = if (enabled) Bg else Text3, fontWeight = FontWeight.SemiBold, fontSize = 13.sp) }
-}
-
-@Composable private fun SoftButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, tint: Color = Text1, onClick: () -> Unit) {
-    Box(
-        modifier.clip(RoundedCornerShape(9.dp)).border(BorderStroke(1.dp, Line), RoundedCornerShape(9.dp))
-            .clickable(enabled = enabled) { onClick() }.padding(horizontal = 16.dp, vertical = 11.dp),
-        contentAlignment = Alignment.Center,
-    ) { Text(text, color = if (enabled) tint else Text3, fontWeight = FontWeight.Medium, fontSize = 13.sp) }
-}
-
-/** compact label/value stat with a leading dot — used for the status strip */
-@Composable private fun Stat(label: String, value: String, dot: Color? = null) {
-    Column {
-        Text(label.uppercase(), fontFamily = Mono, fontSize = 9.sp, letterSpacing = 1.sp, color = Text3)
-        Spacer(Modifier.height(3.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (dot != null) { Box(Modifier.size(6.dp).clip(CircleShape).background(dot)); Spacer(Modifier.width(5.dp)) }
-            Text(value, fontSize = 13.sp, color = Text1, fontWeight = FontWeight.Medium)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        note?.let { Text(it, fontSize = 14.sp, color = Text2, modifier = Modifier.padding(end = 10.dp)) }
+        val shape = RoundedCornerShape(14.dp)
+        Box(
+            Modifier.size(Hit).clip(shape).background(Surf).press(shape, enabled = !checking) {
+                checking = true; note = null
+                scope.launch {
+                    val found = runCatching { Updater.check(ctx) }.getOrNull()
+                    checking = false
+                    if (found != true) {
+                        note = if (found == false) "Up to date" else "Couldn't check"
+                        delay(3000); note = null
+                    }
+                }
+            },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Filled.Refresh, "Check for updates", tint = if (checking) Amber else Text2, modifier = Modifier.size(24.dp).rotate(if (checking) spin else 0f))
         }
     }
 }
 
-@Composable private fun StatStrip(stats: List<@Composable () -> Unit>) {
-    Surface(Modifier.fillMaxWidth(), color = Panel, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Line)) {
-        Row(Modifier.padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            stats.forEachIndexed { i, s ->
-                s()
-                if (i < stats.size - 1) Box(Modifier.padding(horizontal = 18.dp).width(1.dp).height(26.dp).background(Line))
-            }
-        }
+@Composable private fun Heading(text: String, modifier: Modifier = Modifier) =
+    Text(text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Text1, modifier = modifier.padding(bottom = 10.dp))
+
+@Composable private fun Card(modifier: Modifier = Modifier, pad: Dp = 18.dp, content: @Composable ColumnScope.() -> Unit) {
+    Column(modifier.clip(RoundedCornerShape(18.dp)).background(Surf).padding(pad), content = content)
+}
+
+@Composable private fun FillButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, icon: ImageVector? = null, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier.heightIn(min = Hit).clip(shape).background(if (enabled) Amber else Surf2)
+            .press(shape, enabled, ring = Text1) { onClick() }.padding(horizontal = 22.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
+    ) {
+        if (icon != null) { Icon(icon, null, tint = if (enabled) Bg else Text3, modifier = Modifier.size(22.dp)); Spacer(Modifier.width(8.dp)) }
+        Text(text, color = if (enabled) Bg else Text3, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
     }
 }
 
-@Composable private fun field(label: String, value: String, modifier: Modifier = Modifier, onChange: (String) -> Unit) {
+@Composable private fun SoftButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, tint: Color = Text1, big: Boolean = false, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(14.dp)
+    Box(
+        modifier.heightIn(min = Hit).clip(shape).background(Surf2)
+            .press(shape, enabled, ring = tint) { onClick() }.padding(horizontal = 20.dp),
+        contentAlignment = Alignment.Center,
+    ) { Text(text, color = if (enabled) tint else Text3, fontWeight = FontWeight.Medium, fontSize = if (big) 22.sp else 15.sp) }
+}
+
+/** text-only button for low-priority actions */
+@Composable private fun QuietButton(text: String, tint: Color = Text2, enabled: Boolean = true, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(12.dp)
+    Box(Modifier.heightIn(min = Hit).press(shape, enabled, ring = tint) { onClick() }.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+        Text(text, color = if (enabled) tint else Text3, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+    }
+}
+
+@Composable private fun IconBtn(icon: ImageVector, desc: String, enabled: Boolean, tint: Color = Text2, onClick: () -> Unit) {
+    Box(Modifier.size(Hit).press(RoundedCornerShape(14.dp), enabled, ring = tint) { onClick() }, contentAlignment = Alignment.Center) {
+        Icon(icon, desc, tint = if (enabled) tint else Surf2, modifier = Modifier.size(24.dp))
+    }
+}
+
+@Composable private fun field(
+    label: String, value: String, modifier: Modifier = Modifier, numeric: Boolean = false,
+    leading: ImageVector? = null, onChange: (String) -> Unit,
+) {
     OutlinedTextField(
-        value, onChange, label = { Text(label) }, singleLine = true, modifier = modifier, shape = RoundedCornerShape(9.dp),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = Amber, unfocusedBorderColor = Line, cursorColor = Amber,
-            focusedLabelColor = Amber, unfocusedLabelColor = Text3,
-        ),
+        value, onChange, placeholder = { Text(label, color = Text3) }, singleLine = true, modifier = modifier, shape = RoundedCornerShape(14.dp),
+        textStyle = TextStyle(fontSize = 17.sp, fontFamily = if (numeric) Mono else FontFamily.Default),
+        // number pad on the headset keyboard for ports / pairing codes
+        keyboardOptions = if (numeric) KeyboardOptions(keyboardType = KeyboardType.Number) else KeyboardOptions.Default,
+        leadingIcon = if (leading != null) { { Icon(leading, null, tint = Text3) } } else null,
+        colors = fieldColors(),
     )
 }
 
-@Composable private fun Console(modifier: Modifier, label: String = "console") {
+@Composable private fun fieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = Amber, unfocusedBorderColor = Color.Transparent, cursorColor = Amber,
+    focusedContainerColor = Surf2, unfocusedContainerColor = Surf2,
+)
+
+@Composable private fun switchColors() = SwitchDefaults.colors(
+    checkedThumbColor = Bg, checkedTrackColor = Amber, checkedBorderColor = Amber,
+    uncheckedThumbColor = Text3, uncheckedTrackColor = Surf2, uncheckedBorderColor = Surf2,
+)
+
+@Composable private fun Console(modifier: Modifier, label: String = "Output") {
     val scroll = rememberScrollState()
     val text = NFI.log.joinToString("\n")
     LaunchedEffect(text) { scroll.scrollTo(scroll.maxValue) }
-    Surface(modifier.fillMaxWidth(), color = Color(0xFF0D0C0E), shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Line)) {
-        Column {
-            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 11.dp, bottom = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(label.uppercase(), color = Text3, fontSize = 10.sp, fontFamily = Mono, letterSpacing = 1.5.sp)
-                Spacer(Modifier.weight(1f))
-                Text("${NFI.log.size}", color = Text3, fontSize = 10.sp, fontFamily = Mono)
-                Spacer(Modifier.width(14.dp))
-                Text("clear", color = Text2, fontSize = 11.sp, modifier = Modifier.clickable { NFI.log.clear() })
-            }
-            HorizontalDivider(color = Line)
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                SelectionContainer {
-                    Text(
-                        text.ifEmpty { "// waiting for output" },
-                        modifier = Modifier.padding(16.dp).verticalScroll(scroll).fillMaxSize(),
-                        fontFamily = Mono, fontSize = 12.sp, color = Term, lineHeight = 18.sp,
-                    )
-                }
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Sink)) {
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 6.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, color = Text2, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            QuietButton("Clear", enabled = NFI.log.isNotEmpty()) { NFI.log.clear() }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            SelectionContainer {
+                Text(
+                    text.ifEmpty { "Nothing yet." },
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 18.dp).verticalScroll(scroll).fillMaxSize(),
+                    fontFamily = Mono, fontSize = 13.sp, color = if (text.isEmpty()) Text3 else Code, lineHeight = 20.sp,
+                )
             }
         }
     }
+}
+
+@Composable private fun AppIcon(app: InstalledApp?, size: Dp) {
+    val shape = RoundedCornerShape(size / 4)
+    val icon = app?.icon
+    if (icon != null) Image(icon, app?.label, Modifier.size(size).clip(shape))
+    else Box(Modifier.size(size).clip(shape).background(Surf2))
 }
 
 /* -------------------------------- RUN ---------------------------------- */
 
 @Composable
-private fun RunScreen(goto: (Tab) -> Unit) {
-    var editor by remember { mutableStateOf("") }
+private fun RunScreen(editor: String, onEditor: (String) -> Unit, goto: (Tab) -> Unit) {
     val ready = NFI.connected && NFI.target.isNotBlank()
+    var gadgetNotice by remember { mutableStateOf(false) }
 
-    Column(Modifier.fillMaxSize()) {
-        Header("Run", "Launch the game with your scripts loaded, or inject while it's already running.")
+    Page("Run") {
+        // controls on the left, live output always visible on the right
+        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            Column(Modifier.weight(1.15f).fillMaxHeight().verticalScroll(rememberScrollState())) {
+                TargetHero { goto(Tab.APPS) }
 
-        StatStrip(listOf(
-            { Stat("status", if (NFI.connected) "live" else "offline", if (NFI.connected) Sage else Danger) },
-            { Stat("mode", NFI.mode) },
-            { Stat("scripts", "${NFI.scripts.count { it.enabled }}") },
-            { Stat("il2cpp", if (NFI.il2cpp) "on" else "off", if (NFI.il2cpp) Amber else null) },
-        ))
-        Spacer(Modifier.height(14.dp))
-        TargetCard { goto(Tab.APPS) }
+                if (!NFI.connected) Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Not connected to the headset.", color = Warn, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                    QuietButton("Set up", tint = Amber) { goto(Tab.SETUP) }
+                }
 
-        if (!ready) {
-            Spacer(Modifier.height(14.dp))
-            Banner(
-                if (!NFI.connected) "Not connected to the headset." else "No target game selected.",
-                if (!NFI.connected) "Setup" else "Apps",
-            ) { goto(if (!NFI.connected) Tab.SETUP else Tab.APPS) }
+                Spacer(Modifier.height(16.dp))
+                FillButton("Launch with scripts", Modifier.fillMaxWidth(), enabled = ready && !NFI.busy, icon = Icons.Filled.PlayArrow) {
+                    if (NFI.mode == "root") NFI.launch(editor) else gadgetNotice = true
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SoftButton("Inject", Modifier.weight(1f), enabled = ready && !NFI.busy) { NFI.execute(editor) }
+                    SoftButton("Stop", Modifier.weight(1f), enabled = NFI.connected, tint = Danger) { NFI.kill() }
+                }
+                Text(
+                    "Inject attaches to the game while it's already running.",
+                    fontSize = 14.sp, color = Text3, modifier = Modifier.padding(top = 8.dp),
+                )
+
+                Spacer(Modifier.height(26.dp))
+                DelayedLaunch(ready) { NFI.launchDelayed(editor, NFI.injectDelay) }
+
+                Spacer(Modifier.height(26.dp))
+                Heading("Extra code")
+                OutlinedTextField(
+                    editor, onEditor, modifier = Modifier.fillMaxWidth().heightIn(min = 130.dp), shape = RoundedCornerShape(14.dp),
+                    textStyle = TextStyle(fontFamily = Mono, fontSize = 14.sp, lineHeight = 21.sp, color = Text1),
+                    placeholder = { Text("Runs after your scripts. console.log('hi');", fontFamily = Mono, fontSize = 14.sp, color = Text3) },
+                    colors = fieldColors(),
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+            Console(Modifier.weight(0.85f).fillMaxHeight())
         }
-
-        Spacer(Modifier.height(22.dp))
-        Section("Executor")
-        Text("Runs after your enabled scripts, on every launch or inject.", fontSize = 12.sp, color = Text2, modifier = Modifier.padding(bottom = 8.dp))
-        OutlinedTextField(
-            editor, { editor = it }, modifier = Modifier.fillMaxWidth().height(116.dp), shape = RoundedCornerShape(10.dp),
-            textStyle = TextStyle(fontFamily = Mono, fontSize = 13.sp),
-            placeholder = { Text("// console.log('hello from frida');", fontFamily = Mono, color = Text3) },
-            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Amber, unfocusedBorderColor = Line, cursorColor = Amber),
-        )
-
-        Spacer(Modifier.height(16.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            FillButton("Launch", enabled = !NFI.busy) { NFI.launch(editor) }
-            SoftButton("Inject", enabled = !NFI.busy) { NFI.execute(editor) }
-            SoftButton("Stop", tint = Danger) { NFI.kill() }
-            Spacer(Modifier.weight(1f))
-            Text("launch spawns · inject attaches", fontSize = 11.sp, color = Text3, fontFamily = Mono)
-        }
-
-        Spacer(Modifier.height(18.dp))
-        Console(Modifier.weight(1f))
     }
+
+    if (gadgetNotice) AlertDialog(
+        onDismissRequest = { gadgetNotice = false }, containerColor = Surf, shape = RoundedCornerShape(22.dp),
+        title = { Text("Launch with gadget", color = Text1, fontWeight = FontWeight.Bold) },
+        text = {
+            Text(
+                "Since you're not using frida-server, the game will launch and then try to inject immediately.\n\n" +
+                    "If the game needs time to load first, use the delayed inject below instead.",
+                color = Text2, fontSize = 15.sp, lineHeight = 22.sp,
+            )
+        },
+        confirmButton = { FillButton("Launch") { gadgetNotice = false; NFI.launch(editor) } },
+        dismissButton = { QuietButton("Cancel") { gadgetNotice = false } },
+    )
 }
 
-@Composable private fun TargetCard(goto: () -> Unit) {
+/** The chosen game, big: it's what every action on this screen acts on. */
+@Composable private fun TargetHero(goto: () -> Unit) {
     val ctx = LocalContext.current
     val info = remember(NFI.target) { if (NFI.target.isBlank()) null else appInfo(ctx, NFI.target) }
-    Surface(
-        Modifier.fillMaxWidth().clickable { goto() }, color = Panel, shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, if (NFI.target.isBlank()) Line else Amber.copy(alpha = 0.5f)),
+    val on = NFI.scripts.count { it.enabled }
+    val shape = RoundedCornerShape(18.dp)
+    Row(
+        Modifier.fillMaxWidth().clip(shape).background(Surf).press(shape) { goto() }.padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            val icon = info?.icon
-            if (icon != null) Image(icon, info.label, Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)))
-            else Box(Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).background(PanelHi).border(BorderStroke(1.dp, Line), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) { Text("?", color = Text3, fontSize = 20.sp) }
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text("TARGET", color = Text3, fontSize = 9.sp, fontFamily = Mono, letterSpacing = 1.5.sp)
-                Spacer(Modifier.height(2.dp))
-                Text(info?.label ?: "No app selected", color = Text1, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                Text(NFI.target.ifBlank { "tap to choose a game" }, color = Text2, fontSize = 12.sp, fontFamily = Mono)
-            }
-            Text("change", color = Amber, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        AppIcon(info, 64.dp)
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(info?.label ?: "Choose a game", color = Text1, fontWeight = FontWeight.Bold, fontSize = 21.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (info != null) Text(NFI.target, color = Text3, fontSize = 13.sp, fontFamily = Mono, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                "${if (on == 1) "1 script" else "$on scripts"} on, ${if (NFI.mode == "root") "frida-server" else "gadget"} mode" +
+                    if (NFI.il2cpp) ", IL2CPP" else "",
+                color = Text2, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp),
+            )
         }
+        Text(if (info == null) "Pick" else "Change", color = Amber, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 12.dp))
     }
 }
 
-@Composable private fun Banner(text: String, action: String, onClick: () -> Unit) {
-    Surface(Modifier.fillMaxWidth(), color = PanelHi, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, Line)) {
-        Row(Modifier.padding(start = 16.dp, end = 10.dp, top = 11.dp, bottom = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(6.dp).clip(CircleShape).background(Warn)); Spacer(Modifier.width(12.dp))
-            Text(text, color = Text1, fontSize = 13.sp, modifier = Modifier.weight(1f))
-            SoftButton(action, tint = Amber) { onClick() }
-        }
+/** Third run option: start the game clean, wait N seconds, then inject. */
+@Composable private fun DelayedLaunch(ready: Boolean, onGo: () -> Unit) {
+    Row(verticalAlignment = Alignment.Bottom) {
+        Heading("Launch, then inject later", Modifier.weight(1f))
+        Text("${NFI.injectDelay}s", color = Amber, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 22.sp, modifier = Modifier.padding(bottom = 8.dp))
     }
+    Text("For games that crash when scripts load at startup.", color = Text3, fontSize = 14.sp)
+    // +/- give exact control; fine slider drags are hard with a controller ray
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+        SoftButton("−", enabled = NFI.injectDelay > 0, big = true) { NFI.injectDelay -= 1 }
+        Slider(
+            value = NFI.injectDelay.toFloat(), onValueChange = { NFI.injectDelay = it.roundToInt() },
+            valueRange = 0f..100f, modifier = Modifier.weight(1f),
+            colors = SliderDefaults.colors(thumbColor = Amber, activeTrackColor = Amber, inactiveTrackColor = Surf2),
+        )
+        SoftButton("+", enabled = NFI.injectDelay < 100, big = true) { NFI.injectDelay += 1 }
+    }
+    if (NFI.countdown > 0)
+        SoftButton("Injecting in ${NFI.countdown}s. Press Stop to cancel.", Modifier.fillMaxWidth(), enabled = false) {}
+    else
+        SoftButton("Launch, inject after ${NFI.injectDelay}s", Modifier.fillMaxWidth(), enabled = ready && !NFI.busy, tint = Amber) { onGo() }
 }
 
 /* ------------------------------ SCRIPTS -------------------------------- */
@@ -326,6 +444,7 @@ private fun RunScreen(goto: (Tab) -> Unit) {
 private fun ScriptsScreen() {
     val ctx = LocalContext.current
     var showUrl by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf<Int?>(null) }
 
     val pickScript = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
@@ -339,88 +458,84 @@ private fun ScriptsScreen() {
         NFI.setIl2cppBridge(if (queryName(ctx, uri).endsWith(".ts", true)) TsStripper.strip(raw) else raw)
     }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Header("Scripts", "Loaded top to bottom. Toggle any on or off. .ts is transpiled automatically.")
-
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 18.dp)) {
-            FillButton("Add file") { pickScript.launch(arrayOf("*/*")) }
-            SoftButton("Add from URL") { showUrl = true }
-        }
-
-        Section("Library")
-        if (NFI.scripts.isEmpty())
-            Panel { Text("No scripts yet. Add a .js / .ts file, or paste a Pastebin / GitHub raw link.", color = Text2, fontSize = 13.sp) }
-        NFI.scripts.forEachIndexed { i, s -> ScriptRow(i, s, NFI.scripts.size) }
-
-        Spacer(Modifier.height(24.dp))
-        Section("Unity · IL2CPP")
-        Panel {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Switch(checked = NFI.il2cpp, onCheckedChange = { NFI.il2cpp = it }, colors = switchColors())
-                Spacer(Modifier.width(12.dp))
-                Column {
-                    Text("Include frida-il2cpp-bridge", color = Text1, fontWeight = FontWeight.SemiBold)
-                    Text("Prepended before every script.", color = Text2, fontSize = 12.sp)
+    Page("Scripts", actions = {
+        SoftButton("Add from link") { showUrl = true }
+        FillButton("Add file") { pickScript.launch(arrayOf("*/*")) }
+    }) {
+        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            Column(Modifier.weight(1.3f).fillMaxHeight().verticalScroll(rememberScrollState())) {
+                Text("They load top to bottom. TypeScript is converted for you.", color = Text3, fontSize = 14.sp, modifier = Modifier.padding(bottom = 12.dp))
+                if (NFI.scripts.isEmpty()) Card(Modifier.fillMaxWidth(), pad = 24.dp) {
+                    Text("No scripts yet", color = Text1, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                    Text("Add a .js or .ts file, or a Pastebin or GitHub link.", color = Text2, fontSize = 15.sp, modifier = Modifier.padding(top = 4.dp))
+                } else Card(Modifier.fillMaxWidth(), pad = 6.dp) {
+                    NFI.scripts.forEachIndexed { i, s ->
+                        if (i > 0) HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = Line)
+                        ScriptRow(i, s, NFI.scripts.size) { confirmDelete = i }
+                    }
                 }
             }
-            Spacer(Modifier.height(12.dp))
-            Callout("Only works when the game's IL2CPP symbols match the bridge build. If the app ships different, stripped or obfuscated symbols, resolution fails — that's expected, not a bug.")
-            Spacer(Modifier.height(14.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                SoftButton("Set bridge .js") { pickBridge.launch(arrayOf("*/*")) }
-                StatusText(if (NFI.il2cppReady) "bridge set" else "no bridge file", if (NFI.il2cppReady) Sage else Text3)
+
+            Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) {
+                Heading("Unity games (IL2CPP)")
+                Card(Modifier.fillMaxWidth(), pad = 6.dp) {
+                    val shape = RoundedCornerShape(14.dp)
+                    Row(Modifier.fillMaxWidth().press(shape) { NFI.il2cpp = !NFI.il2cpp }.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Load frida-il2cpp-bridge first", color = Text1, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                        Switch(checked = NFI.il2cpp, onCheckedChange = { NFI.il2cpp = it }, colors = switchColors())
+                    }
+                    HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = Line)
+                    Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Bridge file", color = Text1, fontSize = 16.sp)
+                            Text(
+                                if (NFI.il2cppReady) "Set" else if (NFI.il2cpp) "Not set, so nothing will load" else "Not set",
+                                color = if (NFI.il2cppReady) Sage else if (NFI.il2cpp) Warn else Text3, fontSize = 14.sp,
+                            )
+                        }
+                        SoftButton("Choose") { pickBridge.launch(arrayOf("*/*")) }
+                    }
+                }
+                Text(
+                    "Only works when the game's IL2CPP symbols match the bridge build. Stripped or obfuscated games won't resolve.\n\n" +
+                        "Get it with npm i frida-il2cpp-bridge and build it with frida-compile.",
+                    color = Text3, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(top = 12.dp, start = 4.dp),
+                )
             }
-            Text("Supply the compiled bridge: npm i frida-il2cpp-bridge, then frida-compile.", color = Text3, fontSize = 11.sp, fontFamily = Mono, modifier = Modifier.padding(top = 10.dp))
         }
-        Spacer(Modifier.height(8.dp))
     }
 
     if (showUrl) AddUrlDialog { showUrl = false }
+    val del = confirmDelete
+    val delScript = del?.let { NFI.scripts.getOrNull(it) }
+    if (del != null && delScript != null) AlertDialog(
+        onDismissRequest = { confirmDelete = null }, containerColor = Surf, shape = RoundedCornerShape(22.dp),
+        title = { Text("Delete ${delScript.name}?", color = Text1, fontWeight = FontWeight.Bold) },
+        text = { Text("It's removed from the app for good.", color = Text2, fontSize = 15.sp) },
+        confirmButton = { SoftButton("Delete", tint = Danger) { NFI.delete(del); confirmDelete = null } },
+        dismissButton = { QuietButton("Cancel") { confirmDelete = null } },
+    )
 }
 
-@Composable private fun Callout(text: String) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).background(Warn.copy(alpha = 0.08f)).border(BorderStroke(1.dp, Warn.copy(alpha = 0.3f)), RoundedCornerShape(9.dp)).padding(12.dp)) {
-        Text("!", color = Warn, fontWeight = FontWeight.Black, fontSize = 13.sp, fontFamily = Mono)
-        Spacer(Modifier.width(10.dp))
-        Text(text, color = Text2, fontSize = 12.sp, lineHeight = 17.sp)
-    }
-}
-
-@Composable private fun StatusText(text: String, color: Color) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(6.dp).clip(CircleShape).background(color)); Spacer(Modifier.width(6.dp))
-        Text(text, color = color, fontSize = 12.sp, fontFamily = Mono)
-    }
-}
-
-@Composable private fun ScriptRow(i: Int, s: Script, total: Int) {
-    Surface(Modifier.fillMaxWidth().padding(bottom = 8.dp), color = Panel, shape = RoundedCornerShape(11.dp), border = BorderStroke(1.dp, Line)) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("%02d".format(i + 1), color = if (s.enabled) Amber else Text3, fontFamily = Mono, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(s.name, color = if (s.enabled) Text1 else Text2, fontWeight = FontWeight.Medium)
-                if (s.file.endsWith(".ts", true)) Text("typescript · transpiled", color = Text3, fontSize = 11.sp, fontFamily = Mono)
-            }
+@Composable private fun ScriptRow(i: Int, s: Script, total: Int, onDelete: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        // the whole name area toggles: a much bigger target than the switch alone
+        Row(
+            Modifier.weight(1f).heightIn(min = Hit).press(RoundedCornerShape(14.dp)) { NFI.toggle(i) }.padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Switch(checked = s.enabled, onCheckedChange = { NFI.toggle(i) }, colors = switchColors())
-            Spacer(Modifier.width(4.dp))
-            Glyph("↑", i > 0) { NFI.move(i, -1) }
-            Glyph("↓", i < total - 1) { NFI.move(i, 1) }
-            Glyph("✕", true, Danger) { NFI.delete(i) }
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text(s.name, color = if (s.enabled) Text1 else Text3, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (s.file.endsWith(".ts", true)) Text("TypeScript", color = Text3, fontSize = 13.sp)
+            }
         }
+        IconBtn(Icons.Filled.KeyboardArrowUp, "Move up", i > 0) { NFI.move(i, -1) }
+        IconBtn(Icons.Filled.KeyboardArrowDown, "Move down", i < total - 1) { NFI.move(i, 1) }
+        IconBtn(Icons.Filled.Delete, "Delete", true, Danger.copy(alpha = 0.85f)) { onDelete() }
     }
 }
-
-@Composable private fun Glyph(g: String, enabled: Boolean, tint: Color = Text2, onClick: () -> Unit) {
-    Box(Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).clickable(enabled = enabled) { onClick() }, contentAlignment = Alignment.Center) {
-        Text(g, color = if (enabled) tint else Text3, fontSize = 15.sp)
-    }
-}
-
-@Composable private fun switchColors() = SwitchDefaults.colors(
-    checkedThumbColor = Bg, checkedTrackColor = Amber, checkedBorderColor = Amber,
-    uncheckedThumbColor = Text3, uncheckedTrackColor = PanelHi, uncheckedBorderColor = Line,
-)
 
 @Composable private fun AddUrlDialog(onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
@@ -428,53 +543,58 @@ private fun ScriptsScreen() {
     var name by remember { mutableStateOf("") }
     var preview by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
 
     AlertDialog(
-        onDismissRequest = onDismiss, containerColor = Panel, shape = RoundedCornerShape(14.dp),
-        title = { Text(if (preview == null) "Add from URL" else "Trust this script?", color = Text1, fontWeight = FontWeight.Bold) },
+        onDismissRequest = onDismiss, containerColor = Surf, shape = RoundedCornerShape(22.dp),
+        title = { Text(if (preview == null) "Add from link" else "Trust this script?", color = Text1, fontWeight = FontWeight.Bold) },
         text = {
             if (preview == null) Column {
-                Text("Pastebin, GitHub blob/raw and gist links are converted to raw automatically.", fontSize = 12.sp, color = Text2)
-                Spacer(Modifier.height(12.dp))
-                field("URL", url, Modifier.fillMaxWidth()) { url = it }
-                Spacer(Modifier.height(8.dp))
-                field("Name (optional)", name, Modifier.fillMaxWidth()) { name = it }
-                if (status.isNotEmpty()) Text(status, color = Danger, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
-            } else Column {
-                Text(NFI.rawUrl(url), fontSize = 12.sp, color = Amber, fontFamily = Mono)
-                Spacer(Modifier.height(8.dp))
-                Text("This runs inside the target game with your other scripts. Only add code you trust.", fontSize = 12.sp, color = Text2, lineHeight = 17.sp)
+                Text("Pastebin, GitHub and gist links work.", fontSize = 15.sp, color = Text2)
+                Spacer(Modifier.height(14.dp))
+                field("Link", url, Modifier.fillMaxWidth()) { url = it; status = "" }
                 Spacer(Modifier.height(10.dp))
-                Surface(color = Color(0xFF0D0C0E), shape = RoundedCornerShape(9.dp), border = BorderStroke(1.dp, Line)) {
-                    Text(preview!!.take(1500), modifier = Modifier.padding(12.dp).heightIn(max = 200.dp).verticalScroll(rememberScrollState()), fontFamily = Mono, fontSize = 11.sp, color = Text2, lineHeight = 16.sp)
-                }
+                field("Name (optional)", name, Modifier.fillMaxWidth()) { name = it }
+                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 14.dp), color = Amber, trackColor = Surf2)
+                if (status.isNotEmpty()) Text(status, color = Danger, fontSize = 14.sp, modifier = Modifier.padding(top = 10.dp))
+            } else Column {
+                Text(NFI.rawUrl(url), fontSize = 13.sp, color = Text3, fontFamily = Mono)
+                Spacer(Modifier.height(8.dp))
+                Text("It will run inside the game with your other scripts. Only add code you trust.", fontSize = 15.sp, color = Text2, lineHeight = 21.sp)
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    preview!!.take(1500),
+                    modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(Sink).padding(14.dp).heightIn(max = 240.dp).verticalScroll(rememberScrollState()),
+                    fontFamily = Mono, fontSize = 13.sp, color = Code, lineHeight = 19.sp,
+                )
             }
         },
         confirmButton = {
-            if (preview == null) TextButton(enabled = url.isNotBlank(), onClick = {
-                status = "Downloading…"
+            if (preview == null) FillButton("Download", enabled = url.isNotBlank() && !loading) {
+                loading = true; status = ""
                 scope.launch {
                     runCatching { withContext(Dispatchers.IO) { NFI.download(url) } }
-                        .onSuccess { preview = it }.onFailure { status = "✗ ${it.message}" }
+                        .onSuccess { preview = it }.onFailure { status = it.message ?: "Download failed" }
+                    loading = false
                 }
-            }) { Text("Download", color = Amber) }
-            else TextButton(onClick = {
+            }
+            else FillButton("Add it") {
                 val nm = name.ifBlank { NFI.rawUrl(url).substringAfterLast('/') }
                 NFI.addScript(nm, maybeTranspile(nm.ifBlank { NFI.rawUrl(url) }, preview!!))
                 onDismiss()
-            }) { Text("Add & trust", color = Amber, fontWeight = FontWeight.Bold) }
+            }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Text2) } },
+        dismissButton = { QuietButton("Cancel") { onDismiss() } },
     )
 }
 
 /* -------------------------------- APPS --------------------------------- */
 
 @Composable
-private fun AppsScreen() {
+private fun AppsScreen(onDone: () -> Unit) {
     val ctx = LocalContext.current
-    var launchableOnly by remember { mutableStateOf(true) }
-    var query by remember { mutableStateOf("") }
+    var launchableOnly by rememberSaveable { mutableStateOf(true) }
+    var query by rememberSaveable { mutableStateOf("") }
     var apps by remember { mutableStateOf<List<InstalledApp>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
 
@@ -484,53 +604,64 @@ private fun AppsScreen() {
         loading = false
     }
 
-    Column(Modifier.fillMaxSize()) {
-        Header("Apps", "Pick the target game for Launch and Inject.")
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 14.dp)) {
-            field("Search", query, Modifier.weight(1f)) { query = it }
+    Page("Apps", actions = { if (NFI.target.isNotBlank()) SoftButton("Back to Run", tint = Amber) { onDone() } }) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 16.dp)) {
+            field("Search", query, Modifier.weight(1f), leading = Icons.Filled.Search) { query = it }
             Spacer(Modifier.width(12.dp))
-            FilterChip(
-                selected = launchableOnly, onClick = { launchableOnly = !launchableOnly },
-                label = { Text(if (launchableOnly) "Launchable" else "All") },
-                shape = RoundedCornerShape(9.dp),
-                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Amber.copy(alpha = 0.18f), selectedLabelColor = Amber),
-            )
+            Row(Modifier.clip(RoundedCornerShape(14.dp)).background(Surf).padding(4.dp)) {
+                Seg("Games & apps", launchableOnly) { launchableOnly = true }
+                Seg("Everything", !launchableOnly) { launchableOnly = false }
+            }
         }
-        if (loading) { LinearProgressIndicator(Modifier.fillMaxWidth(), color = Amber, trackColor = Line); return@Column }
+        if (loading) { LinearProgressIndicator(Modifier.fillMaxWidth(), color = Amber, trackColor = Surf2); return@Page }
         val filtered = apps.filter { query.isBlank() || it.label.contains(query, true) || it.packageName.contains(query, true) }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            filtered.forEach { app ->
+        if (filtered.isEmpty()) { Text("Nothing matches \"$query\".", color = Text2, fontSize = 15.sp); return@Page }
+        LazyVerticalGrid(
+            GridCells.Adaptive(280.dp), Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(filtered, key = { it.packageName }) { app ->
                 val sel = app.packageName == NFI.target
-                Surface(
-                    Modifier.fillMaxWidth().padding(bottom = 7.dp).clickable { runCatching { NFI.target = app.packageName } },
-                    color = if (sel) Amber.copy(alpha = 0.10f) else Panel, shape = RoundedCornerShape(11.dp),
-                    border = BorderStroke(1.dp, if (sel) Amber.copy(alpha = 0.6f) else Line),
+                val shape = RoundedCornerShape(16.dp)
+                Row(
+                    Modifier.fillMaxWidth().clip(shape).background(if (sel) Amber.copy(alpha = 0.13f) else Surf)
+                        .then(if (sel) Modifier.border(BorderStroke(2.dp, Amber), shape) else Modifier)
+                        .press(shape) { runCatching { NFI.target = app.packageName } }.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (app.icon != null) Image(app.icon, app.label, Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)))
-                        else Box(Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)).background(PanelHi))
-                        Spacer(Modifier.width(13.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(app.label, color = Text1, fontWeight = FontWeight.Medium)
-                            Text(app.packageName, color = Text2, fontSize = 11.sp, fontFamily = Mono)
-                        }
-                        if (sel) StatusText("selected", Amber) else Text("select", color = Text3, fontSize = 12.sp)
+                    AppIcon(app, 48.dp)
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(app.label, color = Text1, fontWeight = FontWeight.Medium, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(app.packageName, color = Text3, fontSize = 12.sp, fontFamily = Mono, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
+                    if (sel) Icon(Icons.Filled.Check, "Selected", tint = Amber, modifier = Modifier.padding(start = 8.dp).size(24.dp))
                 }
             }
-            Spacer(Modifier.height(8.dp))
         }
     }
+}
+
+/** one half of a two-way toggle */
+@Composable private fun Seg(text: String, selected: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(11.dp)
+    Box(
+        Modifier.height(Hit - 8.dp).clip(shape).background(if (selected) Surf2 else Color.Transparent)
+            .press(shape) { onClick() }.padding(horizontal = 16.dp),
+        contentAlignment = Alignment.Center,
+    ) { Text(text, color = if (selected) Text1 else Text3, fontWeight = FontWeight.Medium, fontSize = 15.sp) }
 }
 
 /* -------------------------------- SETUP -------------------------------- */
 
 @Composable
-private fun SetupScreen() {
+private fun SetupScreen(onReady: () -> Unit) {
     val ctx = LocalContext.current
-    var pairPort by remember { mutableStateOf("") }
-    var pairCode by remember { mutableStateOf("") }
-    var connPort by remember { mutableStateOf("") }
+    var pairPort by rememberSaveable { mutableStateOf("") }
+    var pairCode by rememberSaveable { mutableStateOf("") }
+    var connPort by rememberSaveable { mutableStateOf("") }
+    // once connected the pairing walkthrough is noise; keep it one tap away
+    var showSteps by rememberSaveable { mutableStateOf(!NFI.connected) }
 
     val pickInject = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
@@ -538,151 +669,122 @@ private fun SetupScreen() {
         NFI.installInject(bytes)
     }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Header("Setup", "Pairs with the headset's own debug bridge — no PC needed. One-time pairing.")
-
-        Surface(
-            Modifier.fillMaxWidth().padding(bottom = 20.dp),
-            color = if (NFI.connected) Sage.copy(alpha = 0.08f) else Panel,
-            shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, if (NFI.connected) Sage.copy(alpha = 0.5f) else Line),
-        ) {
-            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(10.dp).clip(CircleShape).background(if (NFI.connected) Sage else Text3))
-                Spacer(Modifier.width(12.dp))
-                Text(if (NFI.connected) "Connected — ready to run." else "Not connected. Follow the steps below.", color = Text1, fontWeight = FontWeight.SemiBold)
-            }
-        }
-
-        Step(1, "Enable developer mode", "In the Meta Quest phone app: Menu → Devices → your headset → Developer Mode → On. (Skip if already on.)")
-        Step(2, "Open Wireless debugging", "On the headset: Settings → System → Developer → turn on Wireless debugging.")
-        Step(3, "Open the pairing dialog", "Tap \"Pair device with pairing code\". Note the port and the 6-digit code.")
-
-        Row(Modifier.padding(start = 40.dp, bottom = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            SoftButton("Open Android Settings", tint = Amber) { openAndroidSettings(ctx) }
-            Text("tap \"Launch app\" there, then System → Developer", color = Text3, fontSize = 12.sp)
-        }
-
-        StepCard(4, "Pair", "One time only. Enter the pairing port + code from step 3.") {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                field("Pair port", pairPort, Modifier.weight(1f)) { pairPort = it }
-                field("Code", pairCode, Modifier.weight(1f)) { pairCode = it }
-                FillButton("Pair", enabled = !NFI.busy && pairPort.isNotBlank() && pairCode.isNotBlank()) {
-                    pairPort.toIntOrNull()?.let { p -> NFI.task("Pair") { NFI.pair(p, pairCode) } }
+    Page("Setup") {
+        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            Column(Modifier.weight(1.2f).fillMaxHeight().verticalScroll(rememberScrollState())) {
+                Card(Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(if (NFI.connected) "Connected" else "Not connected", color = if (NFI.connected) Sage else Text1, fontWeight = FontWeight.Bold, fontSize = 21.sp)
+                            Text(
+                                if (NFI.connected) "You're ready to run scripts." else "Pair once using the steps below. After that it reconnects by itself.",
+                                color = Text2, fontSize = 15.sp, modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                        if (NFI.connected) {
+                            QuietButton(if (showSteps) "Hide steps" else "Pair again") { showSteps = !showSteps }
+                            FillButton("Go to Run") { onReady() }
+                        }
+                    }
                 }
-            }
-        }
 
-        StepCard(5, "Connect", "Back on Wireless debugging, read the device's port (a different number) and connect.") {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                field("Connect port", connPort, Modifier.weight(1f)) { connPort = it }
-                FillButton("Connect", enabled = !NFI.busy) { NFI.task("Connect") { NFI.connect(connPort.toIntOrNull()) } }
-                SoftButton("Auto", enabled = !NFI.busy) { NFI.task("Auto-connect") { NFI.connect(null) } }
+                if (showSteps) {
+                    Spacer(Modifier.height(22.dp))
+                    Step(1, "Turn on developer mode", "In the Meta Horizon phone app, open your headset's settings and switch on Developer Mode. Skip this if it's already on.")
+                    Step(2, "Turn on wireless debugging", "On the headset, go to Settings, System, Developer and switch on Wireless debugging.") {
+                        Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            SoftButton("Open Android settings", tint = Amber) { openAndroidSettings(ctx) }
+                            Text("Then Launch app, System, Developer.", color = Text3, fontSize = 14.sp, modifier = Modifier.padding(start = 12.dp))
+                        }
+                    }
+                    Step(3, "Pair", "Choose Pair device with pairing code, then type the port and the 6-digit code here.") {
+                        Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            field("Port", pairPort, Modifier.weight(1f), numeric = true) { pairPort = it.filter(Char::isDigit) }
+                            field("Code", pairCode, Modifier.weight(1f), numeric = true) { pairCode = it.filter(Char::isDigit) }
+                            FillButton("Pair", enabled = !NFI.busy && pairPort.isNotBlank() && pairCode.isNotBlank()) {
+                                pairPort.toIntOrNull()?.let { p -> NFI.task("Pair") { NFI.pair(p, pairCode) } }
+                            }
+                        }
+                    }
+                    Step(4, "Connect", "Back on the Wireless debugging screen, use the port shown there. It's a different number. Auto finds it for you.") {
+                        Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            field("Port", connPort, Modifier.weight(1f), numeric = true) { connPort = it.filter(Char::isDigit) }
+                            FillButton("Connect", enabled = !NFI.busy && connPort.isNotBlank()) { NFI.task("Connect") { NFI.connect(connPort.toIntOrNull()) } }
+                            SoftButton("Auto", enabled = !NFI.busy, tint = Amber) { NFI.task("Auto-connect") { NFI.connect(null) } }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
             }
-        }
 
-        Spacer(Modifier.height(10.dp))
-        Section("Injection mode")
-        Panel {
-            ModeRow("frida-gadget", "No root. Use an APK repacked with frida-gadget.", NFI.mode == "gadget") { NFI.mode = "gadget" }
-            Spacer(Modifier.height(8.dp))
-            ModeRow("root", "frida-inject via su — the frida-server / rooted path.", NFI.mode == "root") { NFI.mode = "root" }
-            if (NFI.mode == "root") {
-                Spacer(Modifier.height(14.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                Heading("How to inject")
+                ModeRow("Gadget", "No root. The game APK has to be repacked with frida-gadget.", NFI.mode == "gadget") { NFI.mode = "gadget" }
+                Spacer(Modifier.height(8.dp))
+                ModeRow("frida-server", "Needs root. Injects with frida-inject through su.", NFI.mode == "root") { NFI.mode = "root" }
+                if (NFI.mode == "root") Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     SoftButton("Install frida-inject", enabled = !NFI.busy) { pickInject.launch(arrayOf("*/*")) }
-                    Text(NFI.INJECT_BIN, color = Text3, fontSize = 11.sp, fontFamily = Mono)
+                    Text(NFI.INJECT_BIN, color = Text3, fontSize = 12.sp, fontFamily = Mono, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 12.dp))
                 }
+                Spacer(Modifier.height(14.dp))
+                SoftButton("Check my setup", Modifier.fillMaxWidth(), enabled = !NFI.busy && NFI.connected) { NFI.checks() }
+                Spacer(Modifier.height(14.dp))
+                Console(Modifier.weight(1f), "Log")
             }
         }
-
-        Spacer(Modifier.height(16.dp))
-        SoftButton("Run environment checks", enabled = !NFI.busy && NFI.connected) { NFI.checks() }
-        Spacer(Modifier.height(14.dp))
-        Console(Modifier.height(170.dp), "setup log")
-        Spacer(Modifier.height(8.dp))
     }
 }
 
-@Composable private fun Step(n: Int, title: String, body: String) {
-    Row(Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
-        NumberDot(n, false)
-        Spacer(Modifier.width(14.dp))
-        Column {
-            Text(title, color = Text1, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            Spacer(Modifier.height(2.dp))
-            Text(body, color = Text2, fontSize = 13.sp, lineHeight = 18.sp)
+@Composable private fun Step(n: Int, title: String, body: String, extra: @Composable () -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().padding(bottom = 22.dp)) {
+        Text("$n", color = Amber, fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.width(30.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Text1, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+            Text(body, color = Text2, fontSize = 15.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 2.dp))
+            extra()
         }
     }
-}
-
-@Composable private fun StepCard(n: Int, title: String, body: String, content: @Composable () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
-        NumberDot(n, true)
-        Spacer(Modifier.width(14.dp))
-        Panel(Modifier.weight(1f)) {
-            Text(title, color = Text1, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            Text(body, color = Text2, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 2.dp, bottom = 14.dp))
-            content()
-        }
-    }
-}
-
-@Composable private fun NumberDot(n: Int, strong: Boolean) {
-    Box(
-        Modifier.size(28.dp).clip(CircleShape).then(if (strong) Modifier.background(Amber) else Modifier.border(BorderStroke(1.dp, Line), CircleShape)),
-        contentAlignment = Alignment.Center,
-    ) { Text("$n", color = if (strong) Bg else Text2, fontWeight = FontWeight.Bold, fontSize = 13.sp, fontFamily = Mono) }
 }
 
 @Composable private fun ModeRow(title: String, body: String, selected: Boolean, onClick: () -> Unit) {
-    Surface(
-        Modifier.fillMaxWidth().clickable { onClick() },
-        color = if (selected) Amber.copy(alpha = 0.08f) else Color.Transparent,
-        shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, if (selected) Amber.copy(alpha = 0.55f) else Line),
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        Modifier.fillMaxWidth().clip(shape).background(if (selected) Amber.copy(alpha = 0.10f) else Surf)
+            .then(if (selected) Modifier.border(BorderStroke(2.dp, Amber.copy(alpha = 0.8f)), shape) else Modifier)
+            .press(shape) { onClick() }.padding(horizontal = 6.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(selected, onClick, colors = RadioButtonDefaults.colors(selectedColor = Amber, unselectedColor = Text3))
-            Spacer(Modifier.width(8.dp))
-            Column {
-                Text(title, color = Text1, fontWeight = FontWeight.SemiBold, fontFamily = Mono)
-                Text(body, color = Text2, fontSize = 12.sp)
-            }
+        RadioButton(selected, onClick, colors = RadioButtonDefaults.colors(selectedColor = Amber, unselectedColor = Text3))
+        Column(Modifier.padding(start = 4.dp, end = 10.dp)) {
+            Text(title, color = Text1, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+            Text(body, color = Text2, fontSize = 14.sp, lineHeight = 19.sp)
         }
     }
 }
 
-/* ------------------------------- CREDITS ------------------------------- */
+/* -------------------------------- ABOUT -------------------------------- */
 
 @Composable
-private fun CreditsScreen() {
+private fun AboutScreen() {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        Image(painterResource(R.drawable.logo), "NativeFridaInjector", Modifier.size(80.dp).clip(RoundedCornerShape(22.dp)).border(BorderStroke(1.dp, Line), RoundedCornerShape(22.dp)))
-        Spacer(Modifier.height(18.dp))
-        Text("NativeFridaInjector", color = Text1, fontSize = 26.sp, fontWeight = FontWeight.Black)
-        Text("a frida executor for quest 3", color = Text2, fontSize = 13.sp, fontFamily = Mono)
-        Spacer(Modifier.height(30.dp))
-        Surface(color = Panel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Line)) {
-            Column(Modifier.padding(horizontal = 44.dp, vertical = 26.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("MADE BY", color = Text3, fontSize = 10.sp, fontFamily = Mono, letterSpacing = 2.sp)
-                Spacer(Modifier.height(6.dp))
-                Text(NFI.DISCORD_NAME, fontSize = 24.sp, fontWeight = FontWeight.Black, color = Amber)
-                Spacer(Modifier.height(18.dp))
-                Text("DISCORD", color = Text3, fontSize = 10.sp, fontFamily = Mono, letterSpacing = 2.sp)
-                Spacer(Modifier.height(6.dp))
-                Surface(color = Color(0xFF0D0C0E), shape = RoundedCornerShape(9.dp), border = BorderStroke(1.dp, Line)) {
-                    SelectionContainer { Text("${NFI.DISCORD_NAME}  ·  ${NFI.DISCORD_ID}", fontFamily = Mono, fontSize = 13.sp, color = Text1, modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)) }
-                }
+    Page("About") {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Image(painterResource(R.drawable.logo), "NativeFridaInjector", Modifier.size(88.dp).clip(RoundedCornerShape(24.dp)))
+            Spacer(Modifier.height(18.dp))
+            Text("NativeFridaInjector", color = Text1, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            Text("Version ${Updater.currentVersion(ctx)}", color = Text3, fontSize = 15.sp, modifier = Modifier.padding(top = 4.dp))
+            Spacer(Modifier.height(28.dp))
+            Text("Made by ${NFI.DISCORD_NAME}", color = Text1, fontSize = 18.sp)
+            Spacer(Modifier.height(10.dp))
+            SelectionContainer {
+                Text(
+                    "Discord  ${NFI.DISCORD_NAME}  ${NFI.DISCORD_ID}", fontFamily = Mono, fontSize = 14.sp, color = Text2,
+                    modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(Surf).padding(horizontal = 16.dp, vertical = 12.dp),
+                )
             }
+            Spacer(Modifier.height(36.dp))
+            Text("Only use this on apps and devices you own or are allowed to test.", fontSize = 14.sp, color = Text3, textAlign = TextAlign.Center)
         }
-        Spacer(Modifier.height(22.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text("v${Updater.currentVersion(ctx)}", color = Text3, fontSize = 12.sp, fontFamily = Mono)
-            SoftButton("Check for updates") { scope.launch { runCatching { Updater.check(ctx) } } }
-        }
-        Spacer(Modifier.height(20.dp))
-        Text("For use only on apps & devices you own or are authorised to test.", fontSize = 11.sp, color = Text3, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 40.dp))
     }
 }
 
@@ -691,21 +793,16 @@ private fun CreditsScreen() {
 @Composable
 private fun UpdateDialog(rel: Updater.Release, onUpdate: () -> Unit, onLater: () -> Unit) {
     AlertDialog(
-        onDismissRequest = onLater, containerColor = Panel, shape = RoundedCornerShape(14.dp),
-        title = { Text("Update available", color = Text1, fontWeight = FontWeight.Bold) },
+        onDismissRequest = onLater, containerColor = Surf, shape = RoundedCornerShape(22.dp),
+        title = { Text("${rel.tag} is out", color = Text1, fontWeight = FontWeight.Bold) },
         text = {
-            Column {
-                Text("${rel.tag} is ready to install.", color = Text1, fontSize = 14.sp)
-                if (rel.notes.isNotBlank()) {
-                    Spacer(Modifier.height(12.dp))
-                    Surface(color = Color(0xFF0D0C0E), shape = RoundedCornerShape(9.dp), border = BorderStroke(1.dp, Line)) {
-                        Text(rel.notes.take(600), modifier = Modifier.padding(12.dp).heightIn(max = 180.dp).verticalScroll(rememberScrollState()), color = Text2, fontSize = 12.sp, lineHeight = 17.sp)
-                    }
-                }
-            }
+            if (rel.notes.isNotBlank()) Text(
+                rel.notes.take(600), color = Text2, fontSize = 14.sp, lineHeight = 20.sp,
+                modifier = Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState()),
+            )
         },
-        confirmButton = { TextButton(onClick = onUpdate) { Text("Update now", color = Amber, fontWeight = FontWeight.Bold) } },
-        dismissButton = { TextButton(onClick = onLater) { Text("Later", color = Text2) } },
+        confirmButton = { FillButton("Update") { onUpdate() } },
+        dismissButton = { QuietButton("Later") { onLater() } },
     )
 }
 

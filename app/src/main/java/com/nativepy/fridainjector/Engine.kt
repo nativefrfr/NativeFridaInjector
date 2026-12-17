@@ -116,6 +116,16 @@ object NFI {
         get() = il2cppState.value
         set(v) { il2cppState.value = v; prefs.edit().putBoolean("il2cpp", v).apply() }
 
+    private val delayState = mutableStateOf(5)
+    /** Seconds "Launch + delay" waits after starting the game before injecting (0..100). */
+    var injectDelay: Int
+        get() = delayState.value
+        set(v) { delayState.value = v.coerceIn(0, 100); prefs.edit().putInt("delay", delayState.value).apply() }
+
+    /** Seconds left before a delayed inject fires; 0 when none is pending. */
+    var countdown by mutableStateOf(0)
+    private var delayed: Job? = null
+
     private val il2cppFile get() = File(ctx.filesDir, "il2cpp-bridge.js")
     val il2cppReady get() = ::ctx.isInitialized && il2cppFile.exists()
 
@@ -128,6 +138,7 @@ object NFI {
         mode = prefs.getString("mode", "gadget")!!
         target = prefs.getString("target", "")!!
         il2cpp = prefs.getBoolean("il2cpp", false)
+        injectDelay = prefs.getInt("delay", 5)
         val arr = JSONArray(prefs.getString("scripts", "[]"))
         for (i in 0 until arr.length()) arr.getJSONObject(i).let {
             if (File(scriptDir, it.getString("f")).exists()) scripts += Script(it.getString("f"), it.getBoolean("on"))
@@ -146,7 +157,9 @@ object NFI {
 
     fun task(label: String, quiet: Boolean = false, block: suspend () -> Unit) = scope.launch {
         main.post { busy = true }
-        try { block() } catch (e: Throwable) {
+        try { block() } catch (e: CancellationException) {
+            print("[*] $label cancelled.")
+        } catch (e: Throwable) {
             if (!quiet) print("[!] $label failed: ${e.message ?: e.javaClass.simpleName}")
         } finally { main.post { busy = false } }
     }
@@ -317,14 +330,44 @@ object NFI {
             stream("su -c '$INJECT_BIN -f $target -s $BUNDLE'", "inject")
         } else {
             ensureLogcat()
-            val intent = ctx.packageManager.getLaunchIntentForPackage(target)
-            if (intent != null) main.post { ctx.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
-            else shell("monkey -p $target 1")
+            startApp()
             print("[*] Launched $target; the gadget loads the bundle on start.")
         }
     }
 
+    /** Start the game clean, wait [seconds], then inject (root) or hand the gadget the real bundle. */
+    fun launchDelayed(editor: String?, seconds: Int) {
+        delayed?.cancel()
+        delayed = task("Delayed inject") {
+            needTarget()
+            val js = bundle(editor)
+            // gadget loads whatever is staged at start: give it a no-op, then swap the real bundle in (on_change reload)
+            if (mode != "root") stage("// NFI: waiting for delayed inject\n")
+            shell("am force-stop $target")
+            if (mode != "root") ensureLogcat()
+            startApp()
+            print("[*] Launched $target; injecting in ${seconds}s...")
+            try {
+                for (left in seconds downTo 1) { main.post { countdown = left }; delay(1000) }
+            } finally { main.post { countdown = 0 } }
+            stage(js)
+            if (mode == "root") {
+                val pid = shell("pidof $target").trim().split(" ").firstOrNull().orEmpty()
+                check(pid.isNotEmpty()) { "$target is not running (did it close?)" }
+                print("[*] Injecting into $target (pid $pid)...")
+                stream("su -c '$INJECT_BIN -p $pid -s $BUNDLE'", "inject")
+            } else print("[*] Bundle handed to the gadget (${js.length} bytes).")
+        }
+    }
+
+    private fun startApp() {
+        val intent = ctx.packageManager.getLaunchIntentForPackage(target)
+        if (intent != null) main.post { ctx.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        else shell("monkey -p $target 1")
+    }
+
     fun kill() = task("Stop") {
+        delayed?.cancel()
         synchronized(streams) { streams.toList() }.forEach { runCatching { it.close() } }
         if (mode == "root") shell("su -c 'pkill -f frida-inject'")
         if (target.isNotEmpty()) shell("am force-stop $target")

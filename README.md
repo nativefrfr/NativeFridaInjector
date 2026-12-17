@@ -11,6 +11,7 @@ Made by **Native.py** · Discord `Native.py` (`1340057337251237948`)
 - Load unlimited **`.js` / `.ts`** scripts, reorder them, toggle each on/off. `.ts` is transpiled best-effort.
 - Add scripts from **Pastebin / GitHub raw / gist** links — downloaded with a "are you sure?" preview before trusting.
 - Executor box to paste-and-run code on top of your library.
+- Three ways to run: **Launch with scripts**, **Inject** into the running game, or **Launch + delayed inject** (0–100 s, for games that break when scripts load at startup).
 - **App browser** with icons — pick the target game to spawn or attach to.
 - Optional **frida-il2cpp-bridge** (Unity games) — prepended automatically. Only works when the game's IL2CPP symbols match the bridge build.
 - Two modes: **frida-gadget** (no root) or **root** (`frida-inject` via `su`).

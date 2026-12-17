@@ -27,15 +27,19 @@ object Updater {
     /** Set when a newer installable release is found; the UI shows a modal while non-null. */
     var pending by mutableStateOf<Release?>(null)
 
-    /** Look for an update; updates [pending] and logs the result. Safe to call from a coroutine. */
-    suspend fun check(ctx: Context) {
-        val r = latest()
-        if (r?.apkUrl != null && isNewer(r.tag, currentVersion(ctx))) {
+    /**
+     * Look for an update; updates [pending] and logs the result. Safe to call from a coroutine.
+     * Returns true if an update was found, false if up to date, null if GitHub couldn't be reached.
+     */
+    suspend fun check(ctx: Context): Boolean? {
+        val r = latest() ?: return null.also { NFI.print("[!] Couldn't check for updates. Are you online?") }
+        if (r.apkUrl != null && isNewer(r.tag, currentVersion(ctx))) {
             pending = r
             NFI.print("[+] Update available: ${r.tag}")
-        } else {
-            NFI.print("[*] You're on the latest version (${currentVersion(ctx)}).")
+            return true
         }
+        NFI.print("[*] You're on the latest version (${currentVersion(ctx)}).")
+        return false
     }
 
     fun currentVersion(ctx: Context): String =
