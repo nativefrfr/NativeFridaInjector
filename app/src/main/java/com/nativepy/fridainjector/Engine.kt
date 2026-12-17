@@ -32,6 +32,8 @@ private class AdbMgr(ctx: Context) : AbsAdbConnectionManager() {
 
     init {
         setApi(Build.VERSION.SDK_INT)
+        // the library waits forever by default; 60s leaves time to answer the headset's "Allow debugging?" prompt
+        setTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
         val kf = File(ctx.filesDir, "adb.key")
         val cf = File(ctx.filesDir, "adb.crt")
         if (kf.exists() && cf.exists()) {
@@ -180,20 +182,38 @@ object NFI {
 
     fun pair(port: Int, code: String) {
         val ok = mgr().pair("127.0.0.1", port, code.trim())
-        print(if (ok) "[+] Paired with headset. Now press Connect." else "[!] Pairing was rejected; check the code.")
+        print(if (ok) "[+] Paired with headset. Now connect at the top of Setup." else "[!] Pairing was rejected; check the code.")
     }
 
-    /** port == null -> find the Wireless debugging port with mDNS. */
+    /** Last port that connected; 0 if none. */
+    val savedPort get() = prefs.getInt("port", 0)
+
+    /**
+     * Works for the Wireless debugging port and for a plain `adb tcpip` port like 5555 (no pairing;
+     * the headset asks to allow this app once). port == null -> last good port, then 5555, then mDNS.
+     */
     fun connect(port: Int?) {
         val m = mgr()
-        val ok = if (port != null) m.connect("127.0.0.1", port) else m.connectTls(ctx, 6000)
-        connected = ok && m.isConnected
-        print(if (connected) "[+] ADB connected." else "[!] Could not connect. Is Wireless debugging on?")
+        val tries = if (port != null) listOf(port) else listOf(savedPort, 5555).filter { it > 0 }.distinct()
+        for (p in tries) {
+            if (m.isConnected) break
+            if (port == null) print("[*] Trying port $p...")
+            if (runCatching { m.connect("127.0.0.1", p) }.getOrElse { if (port != null) throw it; false })
+                prefs.edit().putInt("port", p).apply()
+        }
+        if (port == null && !m.isConnected) { print("[*] Looking for Wireless debugging..."); m.connectTls(ctx, 6000) }
+        connected = m.isConnected // connect() returns false when already connected, so ask the connection
+        print(if (connected) "[+] ADB connected." else "[!] Could not connect. Is Wireless debugging on, or did you run adb tcpip?")
     }
 
+    /**
+     * Runs [cmd] and returns its output. Reads up to our own end marker instead of EOF: libadb 3.1.1
+     * loses a CLSE that arrives while output is still queued (AdbStream "pending close") and then
+     * blocks forever, which fast loopback `adb tcpip` connections hit almost every time.
+     */
     fun shell(cmd: String): String {
         check(connected) { "ADB not connected (see Setup)" }
-        return mgr().openStream("shell:$cmd").use { it.openInputStream().bufferedReader().readText() }
+        return mgr().openStream("shell:$cmd; echo $SHELL_END").use { readToMarker(it.openInputStream().bufferedReader()) }
     }
 
     /** Runs a long-lived command and pipes its output into the console. */
@@ -397,5 +417,16 @@ object NFI {
         print("  frida-inject: " + shell("$INJECT_BIN --version 2>&1 || echo missing").trim().take(80))
         print("  frida-server: " + shell("pidof frida-server || echo not running").trim())
         if (target.isNotEmpty()) print("  $target pid: " + shell("pidof $target || echo not running").trim())
+    }
+}
+
+const val SHELL_END = "__NFI_END__"
+
+/** Output up to [SHELL_END], never reading past it (past it is where libadb can block forever). */
+fun readToMarker(r: java.io.BufferedReader): String = buildString {
+    while (true) {
+        val line = r.readLine()?.trimEnd('\r') ?: break
+        if (line.endsWith(SHELL_END)) { append(line.removeSuffix(SHELL_END)); break }
+        append(line).append('\n')
     }
 }

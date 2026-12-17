@@ -659,7 +659,7 @@ private fun SetupScreen(onReady: () -> Unit) {
     val ctx = LocalContext.current
     var pairPort by rememberSaveable { mutableStateOf("") }
     var pairCode by rememberSaveable { mutableStateOf("") }
-    var connPort by rememberSaveable { mutableStateOf("") }
+    var connPort by rememberSaveable { mutableStateOf(NFI.savedPort.takeIf { it > 0 }?.toString() ?: "") }
     // once connected the pairing walkthrough is noise; keep it one tap away
     var showSteps by rememberSaveable { mutableStateOf(!NFI.connected) }
 
@@ -677,19 +677,32 @@ private fun SetupScreen(onReady: () -> Unit) {
                         Column(Modifier.weight(1f)) {
                             Text(if (NFI.connected) "Connected" else "Not connected", color = if (NFI.connected) Sage else Text1, fontWeight = FontWeight.Bold, fontSize = 21.sp)
                             Text(
-                                if (NFI.connected) "You're ready to run scripts." else "Pair once using the steps below. After that it reconnects by itself.",
+                                if (NFI.connected) "You're ready to run scripts."
+                                else "Paired before, or already ran adb tcpip 5555? Connect here. No code needed.",
                                 color = Text2, fontSize = 15.sp, modifier = Modifier.padding(top = 2.dp),
                             )
                         }
                         if (NFI.connected) {
-                            QuietButton(if (showSteps) "Hide steps" else "Pair again") { showSteps = !showSteps }
+                            QuietButton(if (showSteps) "Hide" else "Connect again") { showSteps = !showSteps }
                             FillButton("Go to Run") { onReady() }
                         }
+                    }
+                    if (!NFI.connected || showSteps) {
+                        Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            field("Port, like 5555", connPort, Modifier.weight(1f), numeric = true) { connPort = it.filter(Char::isDigit) }
+                            FillButton("Connect", enabled = !NFI.busy && connPort.isNotBlank()) { NFI.task("Connect") { NFI.connect(connPort.toIntOrNull()) } }
+                            SoftButton("Auto", enabled = !NFI.busy, tint = Amber) { NFI.task("Auto-connect") { NFI.connect(null) } }
+                        }
+                        Text(
+                            "Auto tries your last port, then 5555, then Wireless debugging. The headset may ask you to allow this app the first time.",
+                            color = Text3, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(top = 10.dp),
+                        )
                     }
                 }
 
                 if (showSteps) {
-                    Spacer(Modifier.height(22.dp))
+                    Spacer(Modifier.height(26.dp))
+                    Heading("First time? Pair with a code")
                     Step(1, "Turn on developer mode", "In the Meta Horizon phone app, open your headset's settings and switch on Developer Mode. Skip this if it's already on.")
                     Step(2, "Turn on wireless debugging", "On the headset, go to Settings, System, Developer and switch on Wireless debugging.") {
                         Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -697,20 +710,13 @@ private fun SetupScreen(onReady: () -> Unit) {
                             Text("Then Launch app, System, Developer.", color = Text3, fontSize = 14.sp, modifier = Modifier.padding(start = 12.dp))
                         }
                     }
-                    Step(3, "Pair", "Choose Pair device with pairing code, then type the port and the 6-digit code here.") {
+                    Step(3, "Pair", "Choose Pair device with pairing code, then type the port and the 6-digit code here. After that, connect above with the port shown on the Wireless debugging screen. It's a different number.") {
                         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                             field("Port", pairPort, Modifier.weight(1f), numeric = true) { pairPort = it.filter(Char::isDigit) }
                             field("Code", pairCode, Modifier.weight(1f), numeric = true) { pairCode = it.filter(Char::isDigit) }
                             FillButton("Pair", enabled = !NFI.busy && pairPort.isNotBlank() && pairCode.isNotBlank()) {
                                 pairPort.toIntOrNull()?.let { p -> NFI.task("Pair") { NFI.pair(p, pairCode) } }
                             }
-                        }
-                    }
-                    Step(4, "Connect", "Back on the Wireless debugging screen, use the port shown there. It's a different number. Auto finds it for you.") {
-                        Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            field("Port", connPort, Modifier.weight(1f), numeric = true) { connPort = it.filter(Char::isDigit) }
-                            FillButton("Connect", enabled = !NFI.busy && connPort.isNotBlank()) { NFI.task("Connect") { NFI.connect(connPort.toIntOrNull()) } }
-                            SoftButton("Auto", enabled = !NFI.busy, tint = Amber) { NFI.task("Auto-connect") { NFI.connect(null) } }
                         }
                     }
                 }
