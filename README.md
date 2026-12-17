@@ -13,7 +13,7 @@ Made by **Native.py** · Discord `Native.py` (`1340057337251237948`)
 - Executor box to paste-and-run code on top of your library.
 - Three ways to run: **Launch with scripts**, **Inject** into the running game, or **Launch + delayed inject** (0–100 s, for games that break when scripts load at startup).
 - **App browser** with icons — pick the target game to spawn or attach to.
-- Optional **frida-il2cpp-bridge** (Unity games) — prepended automatically. Only works when the game's IL2CPP symbols match the bridge build.
+- Optional **frida-il2cpp-bridge** (Unity games) — prepended automatically. Version 0.14.0 is built in ([MIT](app/src/main/assets/frida-il2cpp-bridge.LICENSE), by vfsfitvnm); upload your own build to replace it, or reset back. Only works when the game's IL2CPP symbols match the bridge build.
 - Two modes: **frida-gadget** (no root) or **root** (`frida-inject` via `su`).
 - **In-app updates** — checks GitHub Releases on launch and offers to install new versions.
 

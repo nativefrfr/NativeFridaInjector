@@ -488,16 +488,17 @@ private fun ScriptsScreen() {
                         Column(Modifier.weight(1f)) {
                             Text("Bridge file", color = Text1, fontSize = 16.sp)
                             Text(
-                                if (NFI.il2cppReady) "Set" else if (NFI.il2cpp) "Not set, so nothing will load" else "Not set",
-                                color = if (NFI.il2cppReady) Sage else if (NFI.il2cpp) Warn else Text3, fontSize = 14.sp,
+                                if (NFI.customBridge) "Your own file" else "Built-in, version ${NFI.BRIDGE_VERSION}",
+                                color = Sage, fontSize = 14.sp,
                             )
                         }
-                        SoftButton("Choose") { pickBridge.launch(arrayOf("*/*")) }
+                        if (NFI.customBridge) QuietButton("Reset") { NFI.resetIl2cppBridge() }
+                        SoftButton("Upload") { pickBridge.launch(arrayOf("*/*")) }
                     }
                 }
                 Text(
                     "Only works when the game's IL2CPP symbols match the bridge build. Stripped or obfuscated games won't resolve.\n\n" +
-                        "Get it with npm i frida-il2cpp-bridge and build it with frida-compile.",
+                        "The built-in bridge works for most games. Upload your own build to replace it, and Reset to go back.",
                     color = Text3, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(top = 12.dp, start = 4.dp),
                 )
             }

@@ -79,6 +79,7 @@ data class Script(val file: String, val enabled: Boolean) {
 object NFI {
     const val TMP = "/data/local/tmp/nfi"
     const val BUNDLE = "$TMP/bundle.js"
+    const val BRIDGE_VERSION = "0.14.0" // assets/frida-il2cpp-bridge.js
     const val TMP_ROOT = "/data/local/tmp"
     const val INJECT_BIN = "$TMP_ROOT/frida-inject"
     const val DISCORD_NAME = "Native.py"
@@ -129,8 +130,12 @@ object NFI {
     var countdown by mutableStateOf(0)
     private var delayed: Job? = null
 
+    /** The user's own bridge; without it the one built into the app (assets/) is used. */
     private val il2cppFile get() = File(ctx.filesDir, "il2cpp-bridge.js")
-    val il2cppReady get() = ::ctx.isInitialized && il2cppFile.exists()
+    private val customBridgeState = mutableStateOf(false)
+    val customBridge get() = customBridgeState.value
+    private fun bridgeCode() =
+        if (il2cppFile.exists()) il2cppFile.readText() else ctx.assets.open("frida-il2cpp-bridge.js").bufferedReader().use { it.readText() }
 
     val scriptDir get() = File(ctx.filesDir, "scripts").apply { mkdirs() }
     private val ext get() = ctx.getExternalFilesDir(null)!!.apply { mkdirs() }
@@ -141,6 +146,7 @@ object NFI {
         mode = prefs.getString("mode", "gadget")!!
         target = prefs.getString("target", "")!!
         il2cpp = prefs.getBoolean("il2cpp", false)
+        customBridgeState.value = il2cppFile.exists()
         injectDelay = prefs.getInt("delay", 5)
         val arr = JSONArray(prefs.getString("scripts", "[]"))
         for (i in 0 until arr.length()) arr.getJSONObject(i).let {
@@ -175,7 +181,14 @@ object NFI {
     /** Store the compiled frida-il2cpp-bridge, prepended to every bundle when enabled. */
     fun setIl2cppBridge(code: String) {
         il2cppFile.writeText(code)
-        print("[+] IL2CPP bridge set (${code.length} bytes).")
+        customBridgeState.value = true
+        print("[+] Using your IL2CPP bridge (${code.length} bytes).")
+    }
+
+    fun resetIl2cppBridge() {
+        il2cppFile.delete()
+        customBridgeState.value = false
+        print("[+] Back to the built-in IL2CPP bridge ($BRIDGE_VERSION).")
     }
 
     private val PKG = Regex("^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+$")
@@ -327,7 +340,7 @@ object NFI {
     fun bundle(extra: String?): String = buildString {
         append("// NativeFridaInjector bundle - by $DISCORD_NAME\n")
         // IL2CPP bridge must load first and NOT be wrapped (it publishes the global Il2Cpp).
-        if (il2cpp && il2cppFile.exists()) append("// ===== frida-il2cpp-bridge =====\n").append(il2cppFile.readText()).append("\n")
+        if (il2cpp) append("// ===== frida-il2cpp-bridge =====\n").append(bridgeCode()).append("\n")
         val parts = scripts.filter { it.enabled }.map { it.name to readScript(it) } +
             listOfNotNull(extra?.takeIf { it.isNotBlank() }?.let { "Executor" to it })
         for ((name, code) in parts) {
