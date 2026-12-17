@@ -745,7 +745,8 @@ private fun SetupScreen(onReady: () -> Unit) {
                 Spacer(Modifier.height(8.dp))
                 ModeRow("frida-server", "Injects through a frida-server you started as root. adb needs no root.", NFI.mode == "root") { NFI.mode = "root" }
                 if (NFI.mode == "root") Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    SoftButton("Install frida-inject") { pickInject.launch(arrayOf("*/*")) }
+                    SoftButton("Install frida-inject") { NFI.downloadInject() }
+                    QuietButton("From file") { pickInject.launch(arrayOf("*/*")) }
                     Text(NFI.INJECT_BIN, color = Text3, fontSize = 12.sp, fontFamily = Mono, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 12.dp))
                 }
                 Spacer(Modifier.height(14.dp))

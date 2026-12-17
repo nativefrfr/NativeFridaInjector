@@ -487,7 +487,7 @@ object NFI {
         val server = Regex("\\d+\\.\\d+\\.\\d+").find(shell("$TMP_ROOT/frida-server --version 2>/dev/null"))?.value
         val version = server ?: latestFridaVersion()
         val url = fridaInjectUrl(version, android.os.Build.SUPPORTED_ABIS[0])
-        print("[*] frida-inject is missing; downloading $version...")
+        print("[*] Downloading frida-inject $version...")
         val xz = File(ext, "frida-inject.xz")
         val c = URL(url).openConnection() as HttpURLConnection
         c.connectTimeout = 15000; c.readTimeout = 30000
@@ -514,6 +514,8 @@ object NFI {
             return org.json.JSONObject(c.inputStream.bufferedReader().readText()).getString("tag_name")
         } finally { c.disconnect() }
     }
+
+    fun downloadInject() = task("Install frida-inject") { autoInstallInject() }
 
     fun installInject(bin: ByteArray) = task("Install frida-inject") {
         synchronized(uploadLock) { upload(File(ext, "frida-inject").apply { writeBytes(bin) }, INJECT_BIN) }
