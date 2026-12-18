@@ -150,6 +150,8 @@ object NFI {
     val customBridge get() = customBridgeState.value
     private fun bridgeCode() =
         if (il2cppFile.exists()) il2cppFile.readText() else ctx.assets.open("frida-il2cpp-bridge.js").bufferedReader().use { it.readText() }
+    /** Restores the global `Java` object that Frida 17 dropped from its runtime; prepended to every bundle. */
+    private fun javaBridgeCode() = ctx.assets.open("frida-java-bridge.js").bufferedReader().use { it.readText() }
 
     val scriptDir get() = File(ctx.filesDir, "scripts").apply { mkdirs() }
     private val ext get() = ctx.getExternalFilesDir(null)!!.apply { mkdirs() }
@@ -384,6 +386,8 @@ object NFI {
     fun bundle(extra: String?): String = buildString {
         append("// NativeFridaInjector bundle - by $DISCORD_NAME\n")
         append(LOGCAT_SHIM)
+        // Java global (Frida 17 no longer provides it); harmless for IL2CPP/native scripts, and every target is an ART app.
+        append("// ===== frida-java-bridge =====\n").append(javaBridgeCode()).append("\n")
         // IL2CPP bridge must load first and NOT be wrapped (it publishes the global Il2Cpp).
         if (il2cpp) append("// ===== frida-il2cpp-bridge =====\n").append(bridgeCode()).append("\n")
         val parts = scripts.filter { it.enabled }.map { it.name to readScript(it) } +

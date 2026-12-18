@@ -1,0 +1,10 @@
+frida-java-bridge
+https://github.com/frida/frida-java-bridge
+Copyright (c) Ole André Vadla Ravnås and the Frida contributors.
+
+SPDX-License-Identifier: LGPL-2.0-or-later WITH WxWindows-exception-3.1
+
+Bundled here (compiled with frida-compile) to provide the global `Java` object,
+which Frida 17 no longer ships in its default runtime. The WxWindows exception
+permits distributing the compiled library as part of a larger work.
+Full license text: https://www.gnu.org/licenses/old-licenses/lgpl-2.0.html
