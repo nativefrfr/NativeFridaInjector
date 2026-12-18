@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -111,7 +113,8 @@ class MainActivity : ComponentActivity() {
 
 private enum class Tab(val label: String, val icon: ImageVector) {
     RUN("Run", Icons.Filled.PlayArrow), SCRIPTS("Scripts", Icons.AutoMirrored.Filled.List),
-    APPS("Apps", Icons.Filled.Home), SETUP("Setup", Icons.Filled.Build), ABOUT("About", Icons.Filled.Info),
+    APPS("Apps", Icons.Filled.Home), PATCH("Patch", Icons.Filled.Create),
+    FRIDA("Frida", Icons.Filled.Settings), SETUP("Setup", Icons.Filled.Build), ABOUT("About", Icons.Filled.Info),
 }
 
 /* -------------------------------- shell -------------------------------- */
@@ -132,6 +135,8 @@ private fun App() {
                 Tab.RUN -> RunScreen(editor, { editor = it }) { tab = it }
                 Tab.SCRIPTS -> ScriptsScreen()
                 Tab.APPS -> AppsScreen { tab = Tab.RUN }
+                Tab.PATCH -> PatchScreen()
+                Tab.FRIDA -> FridaScreen()
                 Tab.SETUP -> SetupScreen { tab = Tab.RUN }
                 Tab.ABOUT -> AboutScreen()
             }
@@ -642,6 +647,110 @@ private fun AppsScreen(onDone: () -> Unit) {
     }
 }
 
+/** Pick an installed app and bake frida-gadget into it, for games you can't run frida-server on. */
+@Composable
+private fun PatchScreen() {
+    val ctx = LocalContext.current
+    var launchableOnly by rememberSaveable { mutableStateOf(true) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var apps by remember { mutableStateOf<List<InstalledApp>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var selected by rememberSaveable { mutableStateOf("") }
+    var confirm by remember { mutableStateOf(false) }
+
+    LaunchedEffect(launchableOnly) {
+        loading = true
+        apps = withContext(Dispatchers.IO) { loadApps(ctx, launchableOnly) }
+        loading = false
+    }
+    val chosen = apps.firstOrNull { it.packageName == selected }
+
+    Page("Patch") {
+        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            Column(Modifier.weight(1.3f).fillMaxHeight()) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 14.dp)) {
+                    field("Search", query, Modifier.weight(1f), leading = Icons.Filled.Search) { query = it }
+                    Spacer(Modifier.width(12.dp))
+                    Row(Modifier.clip(RoundedCornerShape(14.dp)).background(Surf).padding(4.dp)) {
+                        Seg("Games & apps", launchableOnly) { launchableOnly = true }
+                        Seg("Everything", !launchableOnly) { launchableOnly = false }
+                    }
+                }
+                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Amber, trackColor = Surf2)
+                else {
+                    val filtered = apps.filter { query.isBlank() || it.label.contains(query, true) || it.packageName.contains(query, true) }
+                    LazyVerticalGrid(
+                        GridCells.Adaptive(280.dp), Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(filtered, key = { it.packageName }) { app ->
+                            val sel = app.packageName == selected
+                            val shape = RoundedCornerShape(16.dp)
+                            Row(
+                                Modifier.fillMaxWidth().clip(shape).background(if (sel) Amber.copy(alpha = 0.13f) else Surf)
+                                    .then(if (sel) Modifier.border(BorderStroke(2.dp, Amber), shape) else Modifier)
+                                    .press(shape) { selected = app.packageName }.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                AppIcon(app, 48.dp)
+                                Spacer(Modifier.width(14.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(app.label, color = Text1, fontWeight = FontWeight.Medium, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(app.packageName, color = Text3, fontSize = 12.sp, fontFamily = Mono, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (sel) Icon(Icons.Filled.Check, "Selected", tint = Amber, modifier = Modifier.padding(start = 8.dp).size(24.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
+            Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) {
+                Heading("Bake in frida-gadget")
+                Text(
+                    "Adds frida-gadget to the app and re-signs it, so your scripts load with no root and no frida-server. " +
+                        "Pick it as your target afterwards, set mode to Gadget, and Launch.",
+                    color = Text2, fontSize = 15.sp, lineHeight = 21.sp, modifier = Modifier.padding(bottom = 12.dp),
+                )
+                FillButton(
+                    if (chosen != null) "Patch & install ${chosen.label}" else "Pick an app first",
+                    Modifier.fillMaxWidth(), enabled = chosen != null && NFI.connected, icon = Icons.Filled.Create,
+                ) { confirm = true }
+                if (!NFI.connected) Text("Connect in Setup first.", color = Warn, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+
+                Spacer(Modifier.height(16.dp))
+                Heading("Before you use it")
+                Card(Modifier.fillMaxWidth()) {
+                    listOf(
+                        "Installing uninstalls the current copy and its save data — back up first.",
+                        "Store games may stop opening (Meta licence check) and won't get store updates; sideloaded apps are safest.",
+                        "Unity, Unreal and Godot apps only — it needs a known startup library.",
+                        "Single-file apps only. Split or OBB store installs aren't supported.",
+                        "The patched app is re-signed with a local key, so Android treats it as a different app.",
+                        "If the install fails, the original is put back automatically.",
+                    ).forEach { Text("•  $it", color = Text2, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(vertical = 3.dp)) }
+                }
+                Spacer(Modifier.height(16.dp))
+                Console(Modifier.fillMaxWidth().height(220.dp))
+            }
+        }
+    }
+
+    if (confirm && chosen != null) AlertDialog(
+        onDismissRequest = { confirm = false }, containerColor = Surf, shape = RoundedCornerShape(22.dp),
+        title = { Text("Patch ${chosen.label}?", color = Text1, fontWeight = FontWeight.Bold) },
+        text = {
+            Text(
+                "This uninstalls ${chosen.label} and its save data, then installs a re-signed copy with " +
+                    "frida-gadget built in.\n\nIf it's a store game it may stop opening afterwards. Continue?",
+                color = Text2, fontSize = 15.sp, lineHeight = 22.sp,
+            )
+        },
+        confirmButton = { FillButton("Uninstall & patch") { confirm = false; NFI.patchAndInstall(chosen.packageName) } },
+        dismissButton = { QuietButton("Cancel") { confirm = false } },
+    )
+}
+
 /** one half of a two-way toggle */
 @Composable private fun Seg(text: String, selected: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(11.dp)
@@ -657,17 +766,9 @@ private fun AppsScreen(onDone: () -> Unit) {
 @Composable
 private fun SetupScreen(onReady: () -> Unit) {
     val ctx = LocalContext.current
-    var pairPort by rememberSaveable { mutableStateOf("") }
     var pairCode by rememberSaveable { mutableStateOf("") }
-    var connPort by rememberSaveable { mutableStateOf(NFI.savedPort.takeIf { it > 0 }?.toString() ?: "") }
     // once connected the pairing walkthrough is noise; keep it one tap away
     var showSteps by rememberSaveable { mutableStateOf(!NFI.connected) }
-
-    val pickInject = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri ?: return@rememberLauncherForActivityResult
-        val bytes = ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
-        NFI.installInject(bytes)
-    }
 
     Page("Setup") {
         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
@@ -678,25 +779,16 @@ private fun SetupScreen(onReady: () -> Unit) {
                             Text(if (NFI.connected) "Connected" else "Not connected", color = if (NFI.connected) Sage else Text1, fontWeight = FontWeight.Bold, fontSize = 21.sp)
                             Text(
                                 if (NFI.connected) "You're ready to run scripts."
-                                else "Paired before, or already ran adb tcpip 5555? Connect here. No code needed.",
+                                else "Pair once with a code. After that it reconnects on its own.",
                                 color = Text2, fontSize = 15.sp, modifier = Modifier.padding(top = 2.dp),
                             )
                         }
                         if (NFI.connected) {
-                            QuietButton(if (showSteps) "Hide" else "Connect again") { showSteps = !showSteps }
+                            QuietButton(if (showSteps) "Hide" else "Pair again") { showSteps = !showSteps }
                             FillButton("Go to Run") { onReady() }
+                        } else {
+                            SoftButton("Retry", tint = Amber) { NFI.task("Connect") { NFI.connect() } }
                         }
-                    }
-                    if (!NFI.connected || showSteps) {
-                        Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            field("Port, like 5555", connPort, Modifier.weight(1f), numeric = true) { connPort = it.filter(Char::isDigit) }
-                            FillButton("Connect") { NFI.task("Connect") { NFI.connect(connPort.toIntOrNull()) } }
-                            SoftButton("Auto", tint = Amber) { NFI.task("Auto-connect") { NFI.connect(null) } }
-                        }
-                        Text(
-                            "Auto tries your last port, then 5555, then Wireless debugging. The headset may ask you to allow this app the first time. On a second Quest account, connect on your main account first and share it from there.",
-                            color = Text3, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(top = 10.dp),
-                        )
                     }
                 }
 
@@ -726,13 +818,10 @@ private fun SetupScreen(onReady: () -> Unit) {
                             Text("Then Launch app, System, Developer.", color = Text3, fontSize = 14.sp, modifier = Modifier.padding(start = 12.dp))
                         }
                     }
-                    Step(3, "Pair", "Choose Pair device with pairing code, then type the port and the 6-digit code here. After that, connect above with the port shown on the Wireless debugging screen. It's a different number.") {
+                    Step(3, "Enter the code", "Tap \"Pair device with pairing code\". Type the 6-digit code it shows into the box and press Pair. That's it — no port, no extra steps.") {
                         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            field("Port", pairPort, Modifier.weight(1f), numeric = true) { pairPort = it.filter(Char::isDigit) }
-                            field("Code", pairCode, Modifier.weight(1f), numeric = true) { pairCode = it.filter(Char::isDigit) }
-                            FillButton("Pair", enabled = pairPort.isNotBlank() && pairCode.isNotBlank()) {
-                                pairPort.toIntOrNull()?.let { p -> NFI.task("Pair") { NFI.pair(p, pairCode) } }
-                            }
+                            field("6-digit code", pairCode, Modifier.weight(1f), numeric = true) { pairCode = it.filter(Char::isDigit).take(6) }
+                            FillButton("Pair", enabled = pairCode.length == 6) { NFI.pairWithCode(pairCode) }
                         }
                     }
                 }
@@ -740,18 +829,78 @@ private fun SetupScreen(onReady: () -> Unit) {
             }
 
             Column(Modifier.weight(1f).fillMaxHeight()) {
+                Heading("Log")
+                Text("Pick how to inject — Gadget or a frida-server — in the Frida tab.", color = Text3, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(bottom = 12.dp))
+                Console(Modifier.weight(1f), "Log")
+            }
+        }
+    }
+}
+
+/* -------------------------------- FRIDA -------------------------------- */
+
+@Composable
+private fun FridaScreen() {
+    val ctx = LocalContext.current
+    // Server presets. Normal = stock frida-server; Tiramisu = its tmsvc on 29817; else Custom.
+    val presets = listOf(Triple("Normal", 27042, "frida-server"), Triple("Tiramisu", 29817, "tmsvc"))
+    var custom by rememberSaveable { mutableStateOf(presets.none { it.second == NFI.serverPort && it.third == NFI.serverName }) }
+    val preset = if (custom) "Custom" else presets.first { it.second == NFI.serverPort && it.third == NFI.serverName }.first
+    var port by rememberSaveable { mutableStateOf(NFI.serverPort.toString()) }
+    var name by rememberSaveable { mutableStateOf(NFI.serverName) }
+
+    val pickInject = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        val bytes = ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+        NFI.installInject(bytes)
+    }
+
+    Page("Frida") {
+        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            Column(Modifier.weight(1.2f).fillMaxHeight().verticalScroll(rememberScrollState())) {
                 Heading("How to inject")
-                ModeRow("Gadget", "No root. The game APK has to be repacked with frida-gadget.", NFI.mode == "gadget") { NFI.mode = "gadget" }
+                ModeRow("Gadget", "No root. The game APK is repacked with frida-gadget (Patch tab).", NFI.mode == "gadget") { NFI.mode = "gadget" }
                 Spacer(Modifier.height(8.dp))
-                ModeRow("frida-server", "Injects through a frida-server you started as root. adb needs no root.", NFI.mode == "root") { NFI.mode = "root" }
-                if (NFI.mode == "root") Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    SoftButton("Install frida-inject") { NFI.downloadInject() }
-                    QuietButton("From file") { pickInject.launch(arrayOf("*/*")) }
-                    Text(NFI.INJECT_BIN, color = Text3, fontSize = 12.sp, fontFamily = Mono, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 12.dp))
+                ModeRow("Server", "Injects with root (su) — KernelSU, Magisk or Tiramisu. No APK repack.", NFI.mode == "root") { NFI.mode = "root" }
+
+                if (NFI.mode == "root") {
+                    Spacer(Modifier.height(20.dp))
+                    Heading("frida-server")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        (presets.map { it.first } + "Custom").forEach { p ->
+                            Seg(p, preset == p) {
+                                if (p == "Custom") custom = true
+                                else presets.first { it.first == p }.let { (_, pr, nm) ->
+                                    custom = false; NFI.serverPort = pr; NFI.serverName = nm; port = pr.toString(); name = nm
+                                }
+                            }
+                        }
+                    }
+                    if (preset == "Custom") {
+                        Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            field("Port", port, Modifier.weight(1f), numeric = true) {
+                                port = it.filter(Char::isDigit).take(5); port.toIntOrNull()?.let { p -> NFI.serverPort = p }
+                            }
+                            field("Process name", name, Modifier.weight(1.4f)) { name = it.trim(); if (name.isNotBlank()) NFI.serverName = name }
+                        }
+                    }
+                    Text(
+                        "With root (su), injection is local and works with any frida-server — renamed or on any port, like Tiramisu's tmsvc on 29817. Without su, only a stock frida-server on port 27042 can be reached.",
+                        color = Text3, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(top = 12.dp),
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        SoftButton("Install frida-inject") { NFI.downloadInject() }
+                        QuietButton("From file") { pickInject.launch(arrayOf("*/*")) }
+                    }
+                    Text(NFI.INJECT_BIN, color = Text3, fontSize = 12.sp, fontFamily = Mono, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
                 }
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(18.dp))
                 SoftButton("Check my setup", Modifier.fillMaxWidth()) { NFI.checks() }
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(8.dp))
+            }
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                Heading("Log")
                 Console(Modifier.weight(1f), "Log")
             }
         }

@@ -10,8 +10,8 @@ android {
         applicationId = "com.nativepy.fridainjector"
         minSdk = 30 // wireless debugging needs Android 11+
         targetSdk = 35
-        versionCode = 11
-        versionName = "1.10"
+        versionCode = 12
+        versionName = "1.11"
     }
     buildFeatures { compose = true }
     packaging { resources.excludes += setOf("META-INF/*") }
@@ -27,6 +27,8 @@ dependencies {
     implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
     implementation("com.github.MuntashirAkon:sun-security-android:1.1")
     implementation("org.conscrypt:conscrypt-android:2.5.3")
+    implementation("com.android.tools.build:apksig:8.7.3")
+    implementation("org.tukaani:xz:1.10")
 
     testImplementation("junit:junit:4.13.2")
 }

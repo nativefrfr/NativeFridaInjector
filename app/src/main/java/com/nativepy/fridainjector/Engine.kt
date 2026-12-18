@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
 import io.github.muntashirakon.adb.AdbStream
+import io.github.muntashirakon.adb.android.AdbMdns
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -79,6 +80,9 @@ data class Script(val file: String, val enabled: Boolean) {
 object NFI {
     const val TMP = "/data/local/tmp/nfi"
     const val BUNDLE = "$TMP/bundle.js"
+    // The gadget runs inside the game (an untrusted app) and can't read /data/local/tmp (shell-owned).
+    // Its own external dir needs no root and no storage permission, so the bundle goes there instead.
+    fun gadgetBundle(pkg: String) = "/sdcard/Android/data/$pkg/files/nfi/bundle.js"
     const val BRIDGE_VERSION = "0.14.0" // assets/frida-il2cpp-bridge.js
     const val TMP_ROOT = "/data/local/tmp"
     const val INJECT_BIN = "$TMP_ROOT/frida-inject"
@@ -109,6 +113,16 @@ object NFI {
     var mode: String
         get() = modeState.value
         set(v) { modeState.value = v; prefs.edit().putString("mode", v).apply() }
+    // frida-server connection for Server mode. 27042/frida-server is a stock build; roots like
+    // Tiramisu run it on a custom port under another process name (e.g. 29817 / tmsvc).
+    private val serverPortState = mutableStateOf(27042)
+    var serverPort: Int
+        get() = serverPortState.value
+        set(v) { serverPortState.value = v; prefs.edit().putInt("srvport", v).apply() }
+    private val serverNameState = mutableStateOf("frida-server")
+    var serverName: String
+        get() = serverNameState.value
+        set(v) { serverNameState.value = v; prefs.edit().putString("srvname", v).apply() }
 
     private val targetState = mutableStateOf("")
     var target: String
@@ -144,6 +158,8 @@ object NFI {
         if (::ctx.isInitialized) return
         ctx = c.applicationContext
         mode = prefs.getString("mode", "gadget")!!
+        serverPort = prefs.getInt("srvport", 27042)
+        serverName = prefs.getString("srvname", "frida-server")!!
         target = prefs.getString("target", "")!!
         il2cpp = prefs.getBoolean("il2cpp", false)
         customBridgeState.value = il2cppFile.exists()
@@ -154,7 +170,7 @@ object NFI {
         }
         print("NativeFridaInjector ready. Made by $DISCORD_NAME")
         // Silent reconnect if this headset was paired before.
-        if (File(ctx.filesDir, "adb.key").exists()) task("Auto-connect", quiet = true) { connect(null) }
+        if (File(ctx.filesDir, "adb.key").exists()) task("Auto-connect", quiet = true) { connect() }
     }
 
     // ---------- console / tasks ----------
@@ -207,34 +223,41 @@ object NFI {
         return adb
     }
 
-    fun pair(port: Int, code: String) {
-        val ok = mgr().pair("127.0.0.1", port, code.trim())
-        print(if (ok) "[+] Paired with headset. Now connect at the top of Setup." else "[!] Pairing was rejected; check the code.")
+    /**
+     * Pairs using only the 6-digit code: the "Pair device with pairing code" dialog advertises its
+     * port over mDNS while it's open, so we discover host+port ourselves, pair, then connect.
+     */
+    fun pairWithCode(code: String) = task("Pair") {
+        val c = code.trim()
+        check(c.length == 6 && c.all(Char::isDigit)) { "Enter the 6-digit pairing code from the headset." }
+        val m = mgr()
+        print("[*] Looking for the pairing dialog on your headset...")
+        val host = java.util.concurrent.atomic.AtomicReference<java.net.InetAddress?>(null)
+        val port = java.util.concurrent.atomic.AtomicInteger(-1)
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val mdns = AdbMdns(ctx, AdbMdns.SERVICE_TYPE_TLS_PAIRING) { addr, p ->
+            if (p > 0) { host.set(addr); port.set(p); latch.countDown() }
+        }
+        mdns.start()
+        val found = try { latch.await(25, java.util.concurrent.TimeUnit.SECONDS) } finally { mdns.stop() }
+        check(found && port.get() > 0 && host.get() != null) {
+            "Couldn't find the pairing dialog. On the headset: Wireless debugging, then \"Pair device with pairing code\", and enter that code here while it's open."
+        }
+        check(m.pair(host.get()!!.hostAddress, port.get(), c)) { "Pairing was rejected. Double-check the 6-digit code." }
+        print("[+] Paired. Connecting...")
+        connect()
     }
 
-    /** Last port that connected; 0 if none. */
-    val savedPort get() = prefs.getInt("port", 0)
-
-    /**
-     * Works for the Wireless debugging port and for a plain `adb tcpip` port like 5555 (no pairing;
-     * the headset asks to allow this app once). port == null -> last good port, then 5555, then mDNS.
-     */
-    fun connect(port: Int?) {
+    /** Connects over Wireless debugging via mDNS. Once paired the key is trusted, so no prompt. */
+    fun connect() {
         val m = mgr()
-        val tries = if (port != null) listOf(port) else listOf(savedPort, 5555).filter { it > 0 }.distinct()
-        for (p in tries) {
-            if (m.isConnected) break
-            if (port == null) print("[*] Trying port $p...")
-            if (runCatching { m.connect("127.0.0.1", p) }.getOrElse { if (port != null) throw it; false })
-                prefs.edit().putInt("port", p).apply()
+        try {
+            if (!m.isConnected) m.autoConnect(ctx, 8000)
+        } catch (_: io.github.muntashirakon.adb.AdbPairingRequiredException) {
+            connected = false; print("[!] Not paired yet. Pair with a code in Setup first."); return
         }
-        if (port == null && !m.isConnected) { print("[*] Looking for Wireless debugging..."); m.connectTls(ctx, 6000) }
-        connected = m.isConnected // connect() returns false when already connected, so ask the connection
-        print(
-            if (connected) "[+] ADB connected."
-            else "[!] Could not connect. Is Wireless debugging on, or did you run adb tcpip? " +
-                "On a second Quest account the allow prompt can't show: connect on your main account and use Share with other accounts there."
-        )
+        connected = m.isConnected
+        print(if (connected) "[+] Connected." else "[!] Couldn't connect. Turn on Wireless debugging, then pair with a code.")
     }
 
     /**
@@ -337,8 +360,30 @@ object NFI {
     // ---------- injection ----------
 
     /** Enabled library scripts in order, then the editor text; each isolated so one crash doesn't stop the rest. */
+    // Mirror console.* to Android logcat (tag 'frida', which ensureLogcat tails) so gadget mode — where
+    // nothing is attached to stream output back — still shows script logs. Native, so no Java bridge needed.
+    private val LOGCAT_SHIM = """
+        (function () { try {
+          var p = null;
+          try { p = Module.getGlobalExportByName('__android_log_write'); } catch (e) {}
+          if (!p) { try { p = Module.getExportByName('liblog.so', '__android_log_write'); } catch (e) {} }
+          if (!p) return;
+          var w = new NativeFunction(p, 'int', ['int', 'pointer', 'pointer']);
+          var tag = Memory.allocUtf8String('frida');
+          ['log', 'info', 'warn', 'error'].forEach(function (k) {
+            var orig = typeof console[k] === 'function' ? console[k].bind(console) : function () {};
+            console[k] = function () {
+              var s = Array.prototype.join.call(arguments, ' ');
+              try { w(k === 'error' ? 6 : (k === 'warn' ? 5 : 4), tag, Memory.allocUtf8String(s)); } catch (e) {}
+              orig(s);
+            };
+          });
+        } catch (e) {} })();
+    """.trimIndent() + "\n"
+
     fun bundle(extra: String?): String = buildString {
         append("// NativeFridaInjector bundle - by $DISCORD_NAME\n")
+        append(LOGCAT_SHIM)
         // IL2CPP bridge must load first and NOT be wrapped (it publishes the global Il2Cpp).
         if (il2cpp) append("// ===== frida-il2cpp-bridge =====\n").append(bridgeCode()).append("\n")
         val parts = scripts.filter { it.enabled }.map { it.name to readScript(it) } +
@@ -352,9 +397,12 @@ object NFI {
 
     /** Copies the bundle to /data/local/tmp where both su and the gadget can read it. */
     private fun stage(js: String) = synchronized(uploadLock) { // also guards the local bundle.js
-        shell("mkdir -p $TMP && chmod 755 $TMP")
-        upload(File(ext, "bundle.js").apply { writeText(js) }, BUNDLE)
-        shell("chmod 644 $BUNDLE")
+        // Gadget mode: into the game's own external dir so the in-game gadget can read it. Server: /data/local/tmp.
+        val dest = if (mode == "gadget" && target.isNotEmpty()) gadgetBundle(target) else BUNDLE
+        val dir = dest.substringBeforeLast('/')
+        shell("mkdir -p '$dir' && chmod 755 '$dir' 2>/dev/null")
+        upload(File(ext, "bundle.js").apply { writeText(js) }, dest)
+        shell("chmod 644 '$dest' 2>/dev/null")
     }
 
     /**
@@ -446,16 +494,32 @@ object NFI {
         else shell("monkey -p $target 1")
     }
 
-    /** frida-inject talks to the running frida-server, which already has root, so adb itself needs none. */
+    private fun hasRoot() = shell("su -c id 2>/dev/null").contains("uid=0")
+
+    /**
+     * With root we inject locally (su), so any frida-server works regardless of its port or name -
+     * renamed/relocated ones like Tiramisu's tmsvc included. frida-inject can't be pointed at a
+     * custom port itself (no -H), so without root only a stock frida-server on 27042 is reachable.
+     */
     private fun needServer() {
-        check(shell("pidof frida-server").isNotBlank()) { "frida-server isn't running. Start it as root, then try again." }
+        if (!hasRoot()) {
+            check(serverPort == 27042) {
+                "A frida-server on port $serverPort needs root (su) to inject into. Your device has no su - " +
+                    "use a stock frida-server on 27042, or Gadget mode."
+            }
+            check(shell("pidof $serverName").isNotBlank()) { "$serverName isn't running on 27042. Start it as root, then try again." }
+        }
         if (!shell("[ -x $INJECT_BIN ] && echo OK").contains("OK")) autoInstallInject()
     }
 
-    // -D socket = the frida-server on 127.0.0.1:27042
     private fun inject(pid: String) {
-        print("[*] Injecting into $target (pid $pid) through frida-server...")
-        stream("$INJECT_BIN -D socket -p $pid -s $BUNDLE", "inject")
+        print("[*] Injecting into $target (pid $pid)...")
+        // Stay attached (no -e): detaching tears down the script's timers, so the animation stops.
+        stream(
+            if (hasRoot()) "su -c '$INJECT_BIN -p $pid -s $BUNDLE'" // local injection, no server needed
+            else "$INJECT_BIN -D socket -p $pid -s $BUNDLE",        // stock frida-server on 27042
+            "inject",
+        )
     }
 
     fun cancelDelayed() { delayed?.cancel() }
@@ -463,8 +527,8 @@ object NFI {
     fun kill() = task("Stop") {
         delayed?.cancel()
         synchronized(streams) { streams.toList() }.forEach { runCatching { it.close() } }
-        // the plain pkill also clears our own su calls still waiting for Magisk; timeout so Stop itself can't hang there
-        if (mode == "root") shell("pkill -f frida-inject")
+        // frida-inject launched via su runs as root, so kill it as root too; plain pkill for the rest.
+        if (mode == "root") shell("su -c 'pkill -f frida-inject' 2>/dev/null; pkill -f frida-inject")
         if (target.isNotEmpty()) shell("am force-stop $target")
         logcatOn = false
         print("[*] Stopped injector and closed $target.")
@@ -523,6 +587,103 @@ object NFI {
             .let { "[+] frida-inject installed: $it" })
     }
 
+    // ---------- gadget patching (no root needed to run the patched app) ----------
+
+    /** Downloads frida-gadget for arm64 and caches the decompressed .so. */
+    private fun gadgetSo(): ByteArray {
+        val cached = File(ctx.filesDir, "libgadget-arm64.so")
+        if (cached.exists()) return cached.readBytes()
+        val server = Regex("\\d+\\.\\d+\\.\\d+").find(shell("$TMP_ROOT/frida-server --version 2>/dev/null"))?.value
+        val version = server ?: latestFridaVersion()
+        print("[*] Downloading frida-gadget $version...")
+        val url = "https://github.com/frida/frida/releases/download/$version/frida-gadget-$version-android-arm64.so.xz"
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 15000; c.readTimeout = 60000
+        c.setRequestProperty("User-Agent", "NativeFridaInjector")
+        try {
+            check(c.responseCode == 200) { "Couldn't download frida-gadget $version (HTTP ${c.responseCode})" }
+            val bytes = org.tukaani.xz.XZInputStream(c.inputStream).use { it.readBytes() }
+            cached.writeBytes(bytes)
+            return bytes
+        } finally { c.disconnect() }
+    }
+
+    /** Reads a remote file into [dest] over the adb connection (shell can read app APKs; we can't). */
+    private fun pullFile(remote: String, dest: File) {
+        val size = shell("stat -c %s '$remote' 2>/dev/null").trim().toLongOrNull()
+            ?: error("Can't read $remote")
+        val s = mgr().openStream("shell:cat '$remote'")
+        try {
+            s.openInputStream().use { inp ->
+                dest.outputStream().buffered().use { out ->
+                    val buf = ByteArray(1 shl 16); var got = 0L
+                    while (got < size) { val n = inp.read(buf); if (n < 0) break; out.write(buf, 0, n); got += n }
+                }
+            }
+        } finally { runCatching { s.close() } } // stop at the known size; don't wait for EOF (libadb close bug)
+        check(dest.length() == size) { "Pulled ${dest.length()} of $size bytes" }
+    }
+
+    /** A persistent self-signed key to resign patched apps, so re-patches stay update-compatible. */
+    private fun signingKey(): Pair<PrivateKey, java.security.cert.X509Certificate> {
+        val kf = File(ctx.filesDir, "resign.key"); val cf = File(ctx.filesDir, "resign.crt")
+        if (kf.exists() && cf.exists()) {
+            val k = KeyFactory.getInstance("RSA").generatePrivate(PKCS8EncodedKeySpec(kf.readBytes()))
+            val c = cf.inputStream().use { CertificateFactory.getInstance("X.509").generateCertificate(it) }
+            return k to c as java.security.cert.X509Certificate
+        }
+        val (k, c) = GadgetPatcher.newSigningKey()
+        kf.writeBytes(k.encoded); cf.writeBytes(c.encoded)
+        return k to c
+    }
+
+    /**
+     * Pulls [pkg]'s APK, injects frida-gadget, resigns it, then uninstalls the original (the UI
+     * confirms this first; the resign changes the signature, so a clean install is the only option)
+     * and installs the patched build. If installing fails, the untouched original is reinstalled.
+     */
+    fun patchAndInstall(pkg: String) = task("Patch") {
+        check(connected) { "Connect to the headset first (Setup)." }
+        val u = android.os.Process.myUid() / 100_000
+        val paths = shell("pm path --user $u $pkg").lines()
+            .filter { it.startsWith("package:") }.map { it.removePrefix("package:").trim() }
+        check(paths.isNotEmpty()) { "$pkg isn't installed for this account." }
+        check(paths.size == 1) { "$pkg is a split APK (${paths.size} parts), which isn't supported yet — see the notes." }
+
+        val inApk = File(ctx.filesDir, "patch-in.apk")
+        val unsigned = File(ctx.filesDir, "patch-unsigned.apk")
+        val outApk = File(ext, "patch-out.apk")
+        try {
+            print("[*] Pulling $pkg...")
+            pullFile(paths[0], inApk)
+            val libs = GadgetPatcher.arm64Libs(inApk)
+            val targetLib = GadgetPatcher.STARTUP_LIBS.firstOrNull { it in libs }
+                ?: error("No supported startup library in $pkg (has ${libs.take(5)}). Unity, Unreal and Godot apps only — see the notes.")
+            print("[*] Hooking $targetLib; building the patched app...")
+            GadgetPatcher.repack(inApk, unsigned, gadgetSo(), GadgetPatcher.gadgetConfig(gadgetBundle(pkg)).toByteArray(), targetLib)
+            val (key, cert) = signingKey()
+            GadgetPatcher.signApk(unsigned, outApk, key, cert); unsigned.delete()
+            print("[*] Uploading the patched app (${outApk.length() / 1_000_000} MB)...")
+            upload(outApk, "$TMP_ROOT/patched.apk")
+
+            print("[*] Uninstalling the original $pkg...")
+            shell("pm uninstall $pkg")
+            val res = shell("pm install --user $u -r /data/local/tmp/patched.apk 2>&1")
+            if (!res.contains("Success")) {
+                print("[!] Install failed: ${res.trim().take(160)}")
+                print("[*] Reinstalling the original $pkg...")
+                upload(inApk, "$TMP_ROOT/orig.apk")
+                val back = shell("pm install --user $u -r /data/local/tmp/orig.apk 2>&1; rm -f /data/local/tmp/orig.apk")
+                print(if (back.contains("Success")) "[+] Original $pkg restored." else "[!] Couldn't restore $pkg: ${back.trim().take(120)}")
+                error("Patching $pkg failed.")
+            }
+            print("[+] Patched $pkg installed. Set mode to Gadget in the Frida tab, pick it as your target, then press Launch.")
+        } finally {
+            shell("rm -f /data/local/tmp/patched.apk")
+            inApk.delete(); unsigned.delete(); outApk.delete()
+        }
+    }
+
     /**
      * Quest can only show the "Allow debugging?" prompt on the main account, so the app on other
      * accounts can't get its own key approved. Copy this copy's approved key into theirs. run-as
@@ -558,8 +719,9 @@ object NFI {
     fun checks() = task("Checks") {
         print("[*] Running checks...")
         print("  adb shell user: " + shell("id -un").trim())
-        print("  frida-inject: " + shell("$INJECT_BIN --version 2>&1 || echo missing").trim().take(80))
-        print("  frida-server: " + shell("pidof frida-server || echo not running").trim())
+        print("  root (su): " + if (hasRoot()) "yes - local injection" else "no")
+        print("  frida-inject: " + shell("$INJECT_BIN --version 2>&1 | grep -v -i selinux || echo missing").trim().take(80))
+        print("  $serverName (port $serverPort): " + shell("pidof $serverName || echo not running").trim())
         if (target.isNotEmpty()) print("  $target pid: " + shell("pidof $target || echo not running").trim())
     }
 }
