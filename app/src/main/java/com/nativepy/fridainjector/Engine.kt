@@ -72,7 +72,7 @@ private class AdbMgr(ctx: Context) : AbsAdbConnectionManager() {
     override fun getDeviceName() = "NativeFridaInjector"
 }
 
-data class Script(val file: String, val enabled: Boolean) {
+data class Script(val file: String, val enabled: Boolean, val folder: String = "") {
     val name get() = file.removeSuffix(".js")
 }
 
@@ -88,6 +88,8 @@ object NFI {
     const val INJECT_BIN = "$TMP_ROOT/frida-inject"
     const val DISCORD_NAME = "Native.py"
     const val DISCORD_ID = "1340057337251237948"
+    const val REPO_URL = "https://github.com/nativefrfr/NativeFridaInjector"
+    val DEFAULT_ACCENT = 0xFFE8A951.toInt()
     val GADGET_CONFIG = """
         {
           "interaction": {
@@ -107,10 +109,19 @@ object NFI {
 
     val log = mutableStateListOf<String>()
     val scripts = mutableStateListOf<Script>()
+    /** User-created script folders (display grouping only; load order stays the scripts list order). */
+    val folders = mutableStateListOf<String>()
+    /** In-app terminal output, newest last. */
+    val termLog = mutableStateListOf<String>()
     var connected by mutableStateOf(false)
     var busy by mutableStateOf(false)
     /** Whether su has been granted over the adb session (for the no-resign root patch). */
     var rootGranted by mutableStateOf(false)
+    private val accentState = mutableStateOf(DEFAULT_ACCENT)
+    /** Accent colour as an ARGB int; themed everywhere the UI used amber. */
+    var accent: Int
+        get() = accentState.value
+        set(v) { accentState.value = v; prefs.edit().putInt("accent", v).apply() }
     private val modeState = mutableStateOf("gadget")
     var mode: String
         get() = modeState.value
@@ -168,9 +179,11 @@ object NFI {
         il2cpp = prefs.getBoolean("il2cpp", false)
         customBridgeState.value = il2cppFile.exists()
         injectDelay = prefs.getInt("delay", 5)
+        accentState.value = prefs.getInt("accent", DEFAULT_ACCENT)
+        JSONArray(prefs.getString("folders", "[]")).let { for (i in 0 until it.length()) folders += it.getString(i) }
         val arr = JSONArray(prefs.getString("scripts", "[]"))
         for (i in 0 until arr.length()) arr.getJSONObject(i).let {
-            if (File(scriptDir, it.getString("f")).exists()) scripts += Script(it.getString("f"), it.getBoolean("on"))
+            if (File(scriptDir, it.getString("f")).exists()) scripts += Script(it.getString("f"), it.getBoolean("on"), it.optString("dir", ""))
         }
         print("NativeFridaInjector ready. Made by $DISCORD_NAME")
         // Silent reconnect if this headset was paired before.
@@ -308,9 +321,85 @@ object NFI {
 
     private fun saveScripts() {
         val arr = JSONArray()
-        scripts.forEach { arr.put(JSONObject().put("f", it.file).put("on", it.enabled)) }
+        scripts.forEach { arr.put(JSONObject().put("f", it.file).put("on", it.enabled).put("dir", it.folder)) }
         prefs.edit().putString("scripts", arr.toString()).apply()
     }
+
+    private fun saveFolders() =
+        prefs.edit().putString("folders", JSONArray().apply { folders.forEach { put(it) } }.toString()).apply()
+
+    fun addFolder(name: String) {
+        val n = name.trim().take(40)
+        if (n.isNotEmpty() && n !in folders) { folders += n; saveFolders() }
+    }
+
+    /** Removes a folder and moves its scripts back to ungrouped. */
+    fun removeFolder(name: String) {
+        for (i in scripts.indices) if (scripts[i].folder == name) scripts[i] = scripts[i].copy(folder = "")
+        folders.remove(name); saveFolders(); saveScripts()
+    }
+
+    fun setFolder(i: Int, folder: String) {
+        if (i in scripts.indices) { scripts[i] = scripts[i].copy(folder = folder); saveScripts() }
+    }
+
+    // ---------- in-app terminal ----------
+
+    private fun shq(s: String) = "'" + s.replace("'", "'\\''") + "'"
+
+    // One long-lived shell stream so the terminal keeps its working directory and environment between
+    // commands (plain shell() is one-shot). Root commands still go through `su -c` per line, so `cd`
+    // persists in the normal shell but not inside a root command.
+    private val termLock = Any()
+    private var termStream: AdbStream? = null
+    private var termWriter: java.io.Writer? = null
+    private var termReader: java.io.BufferedReader? = null
+
+    private fun termSession(): Pair<java.io.Writer, java.io.BufferedReader> {
+        val st = termStream; val w0 = termWriter; val r0 = termReader
+        if (st != null && w0 != null && r0 != null) return w0 to r0
+        val s = ensureConnected().openStream("shell:")
+        synchronized(streams) { streams += s }
+        val w = java.io.OutputStreamWriter(s.openOutputStream(), Charsets.UTF_8)
+        val r = s.openInputStream().bufferedReader()
+        termStream = s; termWriter = w; termReader = r
+        // swallow any shell banner/prompt before the first real command
+        w.write("echo $SHELL_END\n"); w.flush()
+        while (true) { val l = r.readLine() ?: break; if (l.endsWith(SHELL_END)) break }
+        return w to r
+    }
+
+    private fun closeTermSession() {
+        termStream?.let { st -> synchronized(streams) { streams -= st }; runCatching { st.close() } }
+        termStream = null; termWriter = null; termReader = null
+    }
+
+    /** Runs [cmd] in the persistent terminal shell, as root via `su -c` when [asRoot]. */
+    fun term(cmd: String, asRoot: Boolean) = scope.launch {
+        val c = cmd.trim(); if (c.isEmpty()) return@launch
+        main.post { termLog += (if (asRoot) "# " else "$ ") + c }
+        synchronized(termLock) {
+            try {
+                val (w, r) = termSession()
+                w.write((if (asRoot) "su -c ${shq(c)}" else c) + "\n")
+                w.write("echo $SHELL_END\n"); w.flush()
+                val out = ArrayList<String>()
+                while (true) {
+                    val line = r.readLine() ?: throw java.io.IOException("terminal shell closed")
+                    if (line.endsWith(SHELL_END)) { line.removeSuffix(SHELL_END).takeIf { it.isNotEmpty() }?.let { out += it }; break }
+                    out += line
+                }
+                if (out.isNotEmpty()) main.post { termLog += out }
+            } catch (e: Throwable) {
+                closeTermSession()
+                main.post { termLog += "[!] ${e.message ?: e.javaClass.simpleName}" }
+            }
+        }
+        main.post { if (termLog.size > 500) termLog.removeRange(0, termLog.size - 500) }
+    }
+
+    fun clearTerm() { termLog.clear() }
+    fun clearLog() { log.clear() }
 
     fun addScript(rawName: String, code: String): Script {
         val base = rawName.substringAfterLast('/').removeSuffix(".js")
@@ -717,12 +806,14 @@ object NFI {
         )
     }
 
+    private fun jniWrapSo() = ctx.assets.open("libjniwrap-arm64.so").use { it.readBytes() }
+
     /**
-     * Patches [pkg] in place with root and no re-sign: makes the game's startup library depend on
-     * frida-gadget (when [gadget]) and on every file in [extraLibs], copying the patched/added
-     * libraries straight into the app's extracted native-lib dir. The APK signature and save data
-     * are untouched, so there's no uninstall. Needs su, and only works when the app was installed
-     * with extracted libraries (extractNativeLibs=true) — the re-sign patch above covers the rest.
+     * Patches [pkg] in place with root and no re-sign, copying the patched/added libraries straight
+     * into the app's extracted native-lib dir (compressed installs are seeded). The APK signature and
+     * save data are untouched, so there's no uninstall. frida-gadget and constructor-style .so files
+     * are added as DT_NEEDED of the startup lib; mods that bootstrap from JNI_OnLoad are loaded via a
+     * wrapper that takes the startup lib's name, since a DT_NEEDED dep never gets its JNI_OnLoad called.
      */
     fun rootPatch(pkg: String, extraLibs: List<File>, gadget: Boolean) = task("Root patch") {
         check(connected) { "Connect to the headset first (Setup)." }
@@ -733,10 +824,11 @@ object NFI {
         main.post { rootGranted = true }
 
         val u = android.os.Process.myUid() / 100_000
-        val base = shell("pm path --user $u $pkg").lines()
-            .filter { it.startsWith("package:") }.map { it.removePrefix("package:").trim() }
-            .let { p -> p.firstOrNull { it.endsWith("/base.apk") } ?: p.firstOrNull() }
-            ?: error("$pkg isn't installed for this account.")
+        val apks = shell("pm path --user $u $pkg").lines()
+            .filter { it.startsWith("package:") }.map { it.removePrefix("package:").trim() }.filter { it.isNotEmpty() }
+        check(apks.isNotEmpty()) { "$pkg isn't installed for this account." }
+        val base = apks.firstOrNull { it.endsWith("/base.apk") } ?: apks.first()
+        // Every APK of a split install extracts into the one nativeLibraryDir next to base.apk.
         val libDir = base.substringBeforeLast('/') + "/lib/arm64"
         // extractNativeLibs=true apps already have their libs here; compressed (=false) apps have an
         // empty/absent dir and load straight from the APK. Either way we drop the patched + added libs
@@ -746,23 +838,54 @@ object NFI {
 
         val inApk = File(ctx.filesDir, "rootpatch-in.apk")
         try {
-            print("[*] Pulling $pkg to read its startup library...")
-            pullFile(base, inApk)
-            val targetLib = GadgetPatcher.STARTUP_LIBS.firstOrNull { it in GadgetPatcher.arm64Libs(inApk) }
-                ?: error("No Unity/Unreal/Godot startup library in $pkg's base APK (split-APK libraries aren't read).")
+            // Native libs live in base.apk or an arm64 config split; pull APKs (arm64-named first, then
+            // base) until one carries a startup lib. inApk ends up holding that APK.
+            val ordered = apks.sortedBy { p ->
+                val n = p.substringAfterLast('/')
+                when { n.contains("arm64") || n.contains("v8a") -> 0; n == "base.apk" -> 1; else -> 2 }
+            }
+            var found: String? = null
+            for (ap in ordered) {
+                print("[*] Reading ${ap.substringAfterLast('/')} for a startup library...")
+                pullFile(ap, inApk)
+                found = GadgetPatcher.STARTUP_LIBS.firstOrNull { it in GadgetPatcher.arm64Libs(inApk) }
+                if (found != null) break
+            }
+            val targetLib = checkNotNull(found) { "No Unity/Unreal/Godot startup library in $pkg (checked base + splits)." }
             if (!extracted) print("[*] $pkg ships compressed libraries; seeding $libDir instead.")
 
-            print("[*] Patching $targetLib to load ${inject.joinToString(", ")}...")
-            var elf = GadgetPatcher.libBytes(inApk, targetLib)
-            for (name in inject) elf = GadgetPatcher.addNeeded(elf, name)
+            val orig = GadgetPatcher.libBytes(inApk, targetLib)
+            // Mods that bootstrap from JNI_OnLoad (BNM, overlay installers) are never started by a
+            // plain DT_NEEDED — the runtime only calls JNI_OnLoad for a System.loadLibrary'd lib. So
+            // for those we install a wrapper under the startup lib's name that forwards JNI_OnLoad.
+            val jniMods = extraLibs.filter { GadgetPatcher.exportsJniOnLoad(it.readBytes()) }.map { it.name }
 
-            // local file for each name we'll copy into the lib dir
             val push = LinkedHashMap<String, File>()
-            push[targetLib] = File(ext, "rp-$targetLib").apply { writeBytes(elf) }
+            fun stage(name: String, bytes: ByteArray) { push[name] = File(ext, "rp-$name").apply { writeBytes(bytes) } }
+
+            if (jniMods.isEmpty()) {
+                // DT_NEEDED is enough: the linker runs each added lib's constructors when it loads.
+                print("[*] Patching $targetLib to load ${inject.joinToString(", ")}...")
+                var elf = orig
+                for (name in inject) elf = GadgetPatcher.addNeeded(elf, name)
+                stage(targetLib, elf)
+            } else {
+                // Wrap: our stub takes $targetLib's name; the real lib is kept as $origName and loaded
+                // (with its JNI_OnLoad) by the wrapper, which then calls each mod's JNI_OnLoad too.
+                // Constructor-style libs (frida-gadget, non-JNI .so) ride along as the wrapper's own deps.
+                val origName = targetLib.removeSuffix(".so") + "__nfiorig.so"
+                val ctorLibs = inject.filter { it !in jniMods }
+                print("[*] $targetLib wraps a JNI loader for ${jniMods.joinToString(", ")}" +
+                    (if (ctorLibs.isEmpty()) "." else " (+ ${ctorLibs.joinToString(", ")})."))
+                var wrap = jniWrapSo()
+                for (name in ctorLibs) wrap = GadgetPatcher.addNeeded(wrap, name)
+                stage(targetLib, wrap)
+                stage(origName, orig)
+                stage("$targetLib.nfi", ("orig=$origName\n" + jniMods.joinToString("") { "mod=$it\n" }).toByteArray())
+            }
             if (gadget) {
-                push["libgadget.so"] = File(ext, "rp-libgadget.so").apply { writeBytes(gadgetSo()) }
-                push["libgadget.config.so"] = File(ext, "rp-libgadget.config.so")
-                    .apply { writeText(GadgetPatcher.gadgetConfig(gadgetBundle(pkg))) }
+                stage("libgadget.so", gadgetSo())
+                stage("libgadget.config.so", GadgetPatcher.gadgetConfig(gadgetBundle(pkg)).toByteArray())
             }
             for (f in extraLibs) push[f.name] = f
 
@@ -770,7 +893,11 @@ object NFI {
             for ((name, f) in push) synchronized(uploadLock) { upload(f, "$TMP_ROOT/rp-$name") }
             // one su chain: make the lib dir (compressed apps lack it), copy each file in, then give it
             // the standard /data/app owner, perms and SELinux context so the app can load it.
-            val mkdir = "mkdir -p '$libDir' && chown system:system '$libDir' && chmod 755 '$libDir' && restorecon '$libDir'"
+            // Fix both the lib dir and the intermediate lib/ we just created (compressed apps have
+            // neither), or the app can't traverse into it. Single quotes only — we're inside su -c "…".
+            val libParent = base.substringBeforeLast('/') + "/lib"
+            fun fixPerms(d: String) = "chown system:system '$d' && chmod 755 '$d' && restorecon '$d'"
+            val mkdir = "mkdir -p '$libDir' && ${fixPerms(libParent)} && ${fixPerms(libDir)}"
             val install = push.keys.joinToString(" && ") { name ->
                 "cp '$TMP_ROOT/rp-$name' '$libDir/$name' && chown system:system '$libDir/$name' && " +
                     "chmod 644 '$libDir/$name' && restorecon '$libDir/$name'"

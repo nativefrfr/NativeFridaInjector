@@ -189,6 +189,52 @@ object GadgetPatcher {
 
     private fun align(v: Long, a: Long) = (v + a - 1) / a * a
 
+    /**
+     * True if ELF [elf] defines (exports) a JNI_OnLoad symbol — meaning it must be loaded via
+     * System.loadLibrary to bootstrap, not a plain DT_NEEDED (whose JNI_OnLoad is never called).
+     * Assumes the common layout where .dynsym immediately precedes .dynstr.
+     */
+    fun exportsJniOnLoad(elf: ByteArray): Boolean {
+        if (elf.size < 64 || elf[0] != 0x7F.toByte() || elf[4] != 2.toByte()) return false
+        val b = ByteBuffer.wrap(elf).order(ByteOrder.LITTLE_ENDIAN)
+        val phoff = b.getLong(0x20); val phnum = b.getShort(0x38).toInt()
+        var dynOff = -1L; var dynSize = 0L
+        val loads = ArrayList<LongArray>()
+        for (i in 0 until phnum) {
+            val p = (phoff + i * PHENT.toLong()).toInt()
+            when (b.getInt(p).toLong() and 0xFFFFFFFFL) {
+                PT_DYNAMIC -> { dynOff = b.getLong(p + 8); dynSize = b.getLong(p + 32) }
+                PT_LOAD -> loads.add(longArrayOf(b.getLong(p + 8), b.getLong(p + 16), b.getLong(p + 32)))
+            }
+        }
+        if (dynOff < 0) return false
+        fun v2o(v: Long): Long { for (l in loads) if (v >= l[1] && v < l[1] + l[2]) return l[0] + (v - l[1]); return -1 }
+        var strtab = -1L; var symtab = -1L; var syment = 24L
+        for (i in 0 until (dynSize / DYNENT).toInt()) {
+            val e = (dynOff + i * DYNENT.toLong()).toInt()
+            when (b.getLong(e)) {
+                DT_NULL -> break
+                DT_STRTAB -> strtab = v2o(b.getLong(e + 8))
+                6L -> symtab = v2o(b.getLong(e + 8)) // DT_SYMTAB
+                11L -> syment = b.getLong(e + 8)     // DT_SYMENT
+            }
+        }
+        if (strtab < 0 || symtab < 0 || symtab >= strtab || syment <= 0) return false
+        val n = ((strtab - symtab) / syment).toInt()
+        for (i in 0 until n) {
+            val s = (symtab + i * syment).toInt()
+            if (s + 8 > elf.size) break
+            val nameOff = b.getInt(s).toLong() and 0xFFFFFFFFL // st_name
+            val shndx = b.getShort(s + 6).toInt()              // st_shndx (0 = undefined/import)
+            if (nameOff == 0L || shndx == 0) continue
+            val start = (strtab + nameOff).toInt()
+            if (start >= elf.size) continue
+            var end = start; while (end < elf.size && elf[end].toInt() != 0) end++
+            if (String(elf, start, end - start, Charsets.US_ASCII) == "JNI_OnLoad") return true
+        }
+        return false
+    }
+
     /** Frida gadget config that reloads our staged bundle, matching Engine's gadget mode. */
     fun gadgetConfig(bundlePath: String): String =
         """{"interaction":{"type":"script","path":"$bundlePath","on_change":"reload"}}"""

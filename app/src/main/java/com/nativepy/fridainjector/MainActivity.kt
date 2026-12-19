@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -74,9 +75,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
-/* Warm graphite. Surfaces are separated by tone, not outlines; amber is the only accent. */
+/* Warm graphite. Surfaces are separated by tone, not outlines; the accent is user-settable. */
 
-private val Amber = Color(0xFFE8A951)
+private val Amber: Color get() = Color(NFI.accent)
 private val Sage = Color(0xFF93BC8F)
 private val Danger = Color(0xFFE07A6F)
 private val Warn = Color(0xFFE0975A)
@@ -115,6 +116,7 @@ private enum class Tab(val label: String, val icon: ImageVector) {
     RUN("Run", Icons.Filled.PlayArrow), SCRIPTS("Scripts", Icons.AutoMirrored.Filled.List),
     APPS("Apps", Icons.Filled.Home), PATCH("Patch", Icons.Filled.Create),
     FRIDA("Frida", Icons.Filled.Settings), SETUP("Setup", Icons.Filled.Build), ABOUT("About", Icons.Filled.Info),
+    TERMINAL("Terminal", Icons.AutoMirrored.Filled.KeyboardArrowRight), SETTINGS("Settings", Icons.Filled.Settings),
 }
 
 /* -------------------------------- shell -------------------------------- */
@@ -139,6 +141,8 @@ private fun App() {
                 Tab.FRIDA -> FridaScreen()
                 Tab.SETUP -> SetupScreen { tab = Tab.RUN }
                 Tab.ABOUT -> AboutScreen()
+                Tab.TERMINAL -> TerminalScreen()
+                Tab.SETTINGS -> SettingsScreen()
             }
         }
     }
@@ -153,7 +157,7 @@ private fun Rail(current: Tab, onSelect: (Tab) -> Unit) {
         Spacer(Modifier.height(22.dp))
         Image(painterResource(R.drawable.logo), "NativeFridaInjector", Modifier.padding(start = 10.dp).size(40.dp).clip(RoundedCornerShape(11.dp)))
         Spacer(Modifier.height(26.dp))
-        Tab.entries.forEach { t ->
+        Tab.entries.filter { it != Tab.TERMINAL && it != Tab.SETTINGS }.forEach { t ->
             val sel = current == t
             val shape = RoundedCornerShape(14.dp)
             Row(
@@ -168,6 +172,11 @@ private fun Rail(current: Tab, onSelect: (Tab) -> Unit) {
             }
         }
         Spacer(Modifier.weight(1f))
+        Row(Modifier.padding(start = 8.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconBtn(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Terminal", true, if (current == Tab.TERMINAL) Amber else Text2) { onSelect(Tab.TERMINAL) }
+            Spacer(Modifier.width(4.dp))
+            IconBtn(Icons.Filled.Settings, "Settings", true, if (current == Tab.SETTINGS) Amber else Text2) { onSelect(Tab.SETTINGS) }
+        }
         Column(Modifier.padding(start = 14.dp, end = 6.dp, bottom = 22.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(8.dp).clip(CircleShape).background(if (NFI.connected) Sage else Text3))
@@ -449,6 +458,8 @@ private fun ScriptsScreen() {
     val ctx = LocalContext.current
     var showUrl by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<Int?>(null) }
+    var newFolder by remember { mutableStateOf(false) }
+    var folderName by remember { mutableStateOf("") }
 
     val pickScript = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
@@ -463,6 +474,7 @@ private fun ScriptsScreen() {
     }
 
     Page("Scripts", actions = {
+        SoftButton("New folder") { folderName = ""; newFolder = true }
         SoftButton("Add from link") { showUrl = true }
         FillButton("Add file") { pickScript.launch(arrayOf("*/*")) }
     }) {
@@ -472,10 +484,25 @@ private fun ScriptsScreen() {
                 if (NFI.scripts.isEmpty()) Card(Modifier.fillMaxWidth(), pad = 24.dp) {
                     Text("No scripts yet", color = Text1, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
                     Text("Add a .js or .ts file, or a Pastebin or GitHub link.", color = Text2, fontSize = 15.sp, modifier = Modifier.padding(top = 4.dp))
-                } else Card(Modifier.fillMaxWidth(), pad = 6.dp) {
-                    NFI.scripts.forEachIndexed { i, s ->
-                        if (i > 0) HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = Line)
-                        ScriptRow(i, s, NFI.scripts.size) { confirmDelete = i }
+                } else {
+                    // "" is the ungrouped bucket; show headers only once there's at least one real folder.
+                    val groups = listOf("") + (NFI.folders + NFI.scripts.map { it.folder }).distinct().filter { it.isNotEmpty() }
+                    val grouped = groups.size > 1
+                    groups.forEach { folder ->
+                        val rows = NFI.scripts.withIndex().filter { it.value.folder == folder }
+                        if (folder.isEmpty() && rows.isEmpty()) return@forEach
+                        if (grouped) Row(Modifier.fillMaxWidth().padding(start = 6.dp, top = 6.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (folder.isEmpty()) "Ungrouped" else folder, color = Text3, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            if (folder.isNotEmpty()) IconBtn(Icons.Filled.Delete, "Delete folder", true, Text3) { NFI.removeFolder(folder) }
+                        }
+                        if (rows.isEmpty()) Text("Empty — use a script's folder button to move scripts here.", color = Text3, fontSize = 13.sp, modifier = Modifier.padding(start = 6.dp, bottom = 8.dp))
+                        else Card(Modifier.fillMaxWidth(), pad = 6.dp) {
+                            rows.forEachIndexed { idx, iv ->
+                                if (idx > 0) HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = Line)
+                                ScriptRow(iv.index, iv.value, NFI.scripts.size) { confirmDelete = iv.index }
+                            }
+                        }
+                        if (grouped) Spacer(Modifier.height(10.dp))
                     }
                 }
             }
@@ -520,6 +547,14 @@ private fun ScriptsScreen() {
         confirmButton = { SoftButton("Delete", tint = Danger) { NFI.delete(del); confirmDelete = null } },
         dismissButton = { QuietButton("Cancel") { confirmDelete = null } },
     )
+
+    if (newFolder) AlertDialog(
+        onDismissRequest = { newFolder = false }, containerColor = Surf, shape = RoundedCornerShape(22.dp),
+        title = { Text("New folder", color = Text1, fontWeight = FontWeight.Bold) },
+        text = { field("Folder name", folderName) { folderName = it } },
+        confirmButton = { FillButton("Create") { NFI.addFolder(folderName); newFolder = false } },
+        dismissButton = { QuietButton("Cancel") { newFolder = false } },
+    )
 }
 
 @Composable private fun ScriptRow(i: Int, s: Script, total: Int, onDelete: () -> Unit) {
@@ -534,6 +569,16 @@ private fun ScriptsScreen() {
             Column(Modifier.weight(1f)) {
                 Text(s.name, color = if (s.enabled) Text1 else Text3, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (s.file.endsWith(".ts", true)) Text("TypeScript", color = Text3, fontSize = 13.sp)
+            }
+        }
+        Box {
+            var menu by remember { mutableStateOf(false) }
+            IconBtn(Icons.AutoMirrored.Filled.List, "Move to folder", true) { menu = true }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, modifier = Modifier.background(Surf)) {
+                DropdownMenuItem(text = { Text("Ungrouped", color = Text1) }, onClick = { NFI.setFolder(i, ""); menu = false })
+                NFI.folders.forEach { f ->
+                    DropdownMenuItem(text = { Text(f, color = Text1) }, onClick = { NFI.setFolder(i, f); menu = false })
+                }
             }
         }
         IconBtn(Icons.Filled.KeyboardArrowUp, "Move up", i > 0) { NFI.move(i, -1) }
@@ -658,7 +703,7 @@ private fun PatchScreen() {
     var selected by rememberSaveable { mutableStateOf("") }
     var confirm by remember { mutableStateOf(false) }
     var customLibs by remember { mutableStateOf<List<java.io.File>>(emptyList()) }
-    var gadget by remember { mutableStateOf(true) }
+    var gadget by remember { mutableStateOf(false) }
     var rootConfirm by remember { mutableStateOf(false) }
 
     val pickLibs = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -1030,6 +1075,130 @@ private fun AboutScreen() {
             Spacer(Modifier.height(36.dp))
             Text("Only use this on apps and devices you own or are allowed to test.", fontSize = 14.sp, color = Text3, textAlign = TextAlign.Center)
         }
+    }
+}
+
+/* ------------------------------- terminal ------------------------------ */
+
+@Composable
+private fun TerminalScreen() {
+    var input by rememberSaveable { mutableStateOf("") }
+    var asRoot by rememberSaveable { mutableStateOf(false) }
+    var confirmSu by remember { mutableStateOf(false) }
+    val scroll = rememberScrollState()
+    LaunchedEffect(NFI.termLog.size) { scroll.animateScrollTo(scroll.maxValue) }
+
+    fun run() { val c = input.trim(); if (c.isNotEmpty() && NFI.connected) { NFI.term(c, asRoot && NFI.rootGranted); input = "" } }
+
+    Page("Terminal", actions = {
+        if (NFI.rootGranted) {
+            Text("root", color = Amber, fontSize = 14.sp)
+            Switch(checked = asRoot, onCheckedChange = { asRoot = it }, colors = switchColors())
+        }
+        SoftButton(if (NFI.rootGranted) "SU ✓" else "SU", tint = if (NFI.rootGranted) Sage else Warn) { confirmSu = true }
+        QuietButton("Clear") { NFI.clearTerm() }
+    }) {
+        Column(
+            Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Sink)
+                .padding(14.dp).verticalScroll(scroll),
+        ) {
+            if (NFI.termLog.isEmpty()) Text(
+                "Runs shell commands on the headset over adb. Tap SU to grant root, then flip \"root\" to run as superuser.",
+                color = Text3, fontSize = 14.sp, fontFamily = Mono, lineHeight = 20.sp,
+            )
+            NFI.termLog.forEach { line ->
+                Text(
+                    line, fontSize = 13.sp, fontFamily = Mono, lineHeight = 18.sp,
+                    color = when {
+                        line.startsWith("[!]") -> Danger
+                        line.startsWith("$ ") || line.startsWith("# ") -> Amber
+                        else -> Text2
+                    },
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            field(if (asRoot && NFI.rootGranted) "# command" else "$ command", input, Modifier.weight(1f), leading = Icons.AutoMirrored.Filled.KeyboardArrowRight) { input = it }
+            Spacer(Modifier.width(10.dp))
+            FillButton("Run", enabled = NFI.connected && input.isNotBlank(), icon = Icons.Filled.PlayArrow) { run() }
+        }
+        if (!NFI.connected) Text("Connect in Setup first.", color = Warn, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+    }
+
+    if (confirmSu) AlertDialog(
+        onDismissRequest = { confirmSu = false }, containerColor = Surf, shape = RoundedCornerShape(22.dp),
+        title = { Text("Grant superuser?", color = Danger, fontWeight = FontWeight.Bold) },
+        text = {
+            Text(
+                "This asks the headset to give the injector's adb session root (su). Root can read, change or brick " +
+                    "anything on the device — only grant it if you understand the risk. You'll still approve the prompt in your root manager.",
+                color = Text2, fontSize = 15.sp, lineHeight = 22.sp,
+            )
+        },
+        confirmButton = { FillButton("Grant root") { confirmSu = false; NFI.requestRoot() } },
+        dismissButton = { QuietButton("Cancel") { confirmSu = false } },
+    )
+}
+
+/* ------------------------------- settings ------------------------------ */
+
+@Composable
+private fun SettingsScreen() {
+    val ctx = LocalContext.current
+    fun open(url: String) { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
+    val swatches = listOf(0xFFE8A951, 0xFF93BC8F, 0xFF6FA8E0, 0xFFC98FE0, 0xFFE07A6F, 0xFF5FC9B0, 0xFFE0C15A, 0xFFB0B4BC).map { it.toInt() }
+
+    Page("Settings") {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            Heading("Accent colour")
+            Card(Modifier.fillMaxWidth()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    swatches.forEach { argb ->
+                        val sel = NFI.accent == argb
+                        Box(
+                            Modifier.size(40.dp).clip(CircleShape).background(Color(argb))
+                                .then(if (sel) Modifier.border(BorderStroke(3.dp, Text1), CircleShape) else Modifier)
+                                .press(CircleShape) { NFI.accent = argb },
+                        )
+                    }
+                }
+                if (NFI.accent != NFI.DEFAULT_ACCENT) {
+                    Spacer(Modifier.height(12.dp))
+                    QuietButton("Reset to default") { NFI.accent = NFI.DEFAULT_ACCENT }
+                }
+            }
+
+            Spacer(Modifier.height(18.dp))
+            Heading("Links")
+            Card(Modifier.fillMaxWidth(), pad = 6.dp) {
+                SettingRow("GitHub repo", "Source, releases and issues") { open(NFI.REPO_URL) }
+                HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = Line)
+                SettingRow("Discord — ${NFI.DISCORD_NAME}", "Help, scripts and updates") { open("https://discord.com/users/${NFI.DISCORD_ID}") }
+            }
+
+            Spacer(Modifier.height(18.dp))
+            Heading("Console")
+            Card(Modifier.fillMaxWidth(), pad = 6.dp) {
+                SettingRow("Clear console output", "Wipes the Output log") { NFI.clearLog() }
+            }
+
+            Spacer(Modifier.height(18.dp))
+            Text("NativeFridaInjector ${Updater.currentVersion(ctx)} · by ${NFI.DISCORD_NAME}", color = Text3, fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable private fun SettingRow(title: String, subtitle: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().press(RoundedCornerShape(12.dp)) { onClick() }.padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Text1, fontSize = 16.sp)
+            Text(subtitle, color = Text3, fontSize = 13.sp)
+        }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Text3, modifier = Modifier.size(22.dp))
     }
 }
 
