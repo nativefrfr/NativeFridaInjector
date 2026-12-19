@@ -109,6 +109,8 @@ object NFI {
     val scripts = mutableStateListOf<Script>()
     var connected by mutableStateOf(false)
     var busy by mutableStateOf(false)
+    /** Whether su has been granted over the adb session (for the no-resign root patch). */
+    var rootGranted by mutableStateOf(false)
     private val modeState = mutableStateOf("gadget")
     var mode: String
         get() = modeState.value
@@ -262,14 +264,28 @@ object NFI {
         print(if (connected) "[+] Connected." else "[!] Couldn't connect. Turn on Wireless debugging, then pair with a code.")
     }
 
+    private val connLock = Any()
+    /**
+     * A live adb connection, silently re-dialing over mDNS if the wireless link dropped under us
+     * (the port cycles and libadb closes the socket, leaving our [connected] flag stale — otherwise
+     * the next openStream throws "connect() must be called first").
+     */
+    private fun ensureConnected(): AdbMgr {
+        val m = mgr()
+        if (!m.isConnected) synchronized(connLock) {
+            if (!m.isConnected) { runCatching { m.autoConnect(ctx, 8000) }; connected = m.isConnected }
+        }
+        check(connected && m.isConnected) { "Lost the headset connection — open Setup and reconnect." }
+        return m
+    }
+
     /**
      * Runs [cmd] and returns its output. Reads up to our own end marker instead of EOF: libadb 3.1.1
      * loses a CLSE that arrives while output is still queued (AdbStream "pending close") and then
      * blocks forever, which fast loopback `adb tcpip` connections hit almost every time.
      */
     fun shell(cmd: String): String {
-        check(connected) { "ADB not connected (see Setup)" }
-        val s = mgr().openStream("shell:$cmd; echo $SHELL_END")
+        val s = ensureConnected().openStream("shell:$cmd; echo $SHELL_END")
         // registered so Stop can close it: a command stuck after a game crash then fails instead of hanging forever
         synchronized(streams) { streams += s }
         try { return s.use { readToMarker(it.openInputStream().bufferedReader()) } }
@@ -685,6 +701,89 @@ object NFI {
         } finally {
             shell("rm -f /data/local/tmp/patched.apk")
             inApk.delete(); unsigned.delete(); outApk.delete()
+        }
+    }
+
+    private val SO = Regex("[A-Za-z0-9._+-]+\\.so")
+
+    /** Triggers the headset's superuser prompt and records whether su works over the adb session. */
+    fun requestRoot() = task("Root") {
+        check(connected) { "Connect to the headset first (Setup)." }
+        val ok = hasRoot()
+        main.post { rootGranted = ok }
+        print(
+            if (ok) "[+] Root granted — in-place patching is available."
+            else "[!] Root denied. Approve the superuser request for shell in your root manager (KernelSU/Magisk), then tap again.",
+        )
+    }
+
+    /**
+     * Patches [pkg] in place with root and no re-sign: makes the game's startup library depend on
+     * frida-gadget (when [gadget]) and on every file in [extraLibs], copying the patched/added
+     * libraries straight into the app's extracted native-lib dir. The APK signature and save data
+     * are untouched, so there's no uninstall. Needs su, and only works when the app was installed
+     * with extracted libraries (extractNativeLibs=true) — the re-sign patch above covers the rest.
+     */
+    fun rootPatch(pkg: String, extraLibs: List<File>, gadget: Boolean) = task("Root patch") {
+        check(connected) { "Connect to the headset first (Setup)." }
+        check(hasRoot()) { "Root (su) was denied. Grant superuser to shell in your root manager, then try again." }
+        extraLibs.forEach { check(SO.matches(it.name)) { "\"${it.name}\" isn't a plain .so file name." } }
+        val inject = buildList { if (gadget) add("libgadget.so"); extraLibs.forEach { add(it.name) } }
+        check(inject.isNotEmpty()) { "Nothing to inject — turn on frida-gadget or add a .so file." }
+        main.post { rootGranted = true }
+
+        val u = android.os.Process.myUid() / 100_000
+        val base = shell("pm path --user $u $pkg").lines()
+            .filter { it.startsWith("package:") }.map { it.removePrefix("package:").trim() }
+            .let { p -> p.firstOrNull { it.endsWith("/base.apk") } ?: p.firstOrNull() }
+            ?: error("$pkg isn't installed for this account.")
+        val libDir = base.substringBeforeLast('/') + "/lib/arm64"
+        // extractNativeLibs=true apps already have their libs here; compressed (=false) apps have an
+        // empty/absent dir and load straight from the APK. Either way we drop the patched + added libs
+        // here: nativeLibraryDir is always on the app's linker search path, so our copies win while the
+        // target lib's untouched siblings still resolve from the APK. No re-sign, no reinstall.
+        val extracted = shell("su -c 'ls $libDir 2>/dev/null'").contains(".so")
+
+        val inApk = File(ctx.filesDir, "rootpatch-in.apk")
+        try {
+            print("[*] Pulling $pkg to read its startup library...")
+            pullFile(base, inApk)
+            val targetLib = GadgetPatcher.STARTUP_LIBS.firstOrNull { it in GadgetPatcher.arm64Libs(inApk) }
+                ?: error("No Unity/Unreal/Godot startup library in $pkg's base APK (split-APK libraries aren't read).")
+            if (!extracted) print("[*] $pkg ships compressed libraries; seeding $libDir instead.")
+
+            print("[*] Patching $targetLib to load ${inject.joinToString(", ")}...")
+            var elf = GadgetPatcher.libBytes(inApk, targetLib)
+            for (name in inject) elf = GadgetPatcher.addNeeded(elf, name)
+
+            // local file for each name we'll copy into the lib dir
+            val push = LinkedHashMap<String, File>()
+            push[targetLib] = File(ext, "rp-$targetLib").apply { writeBytes(elf) }
+            if (gadget) {
+                push["libgadget.so"] = File(ext, "rp-libgadget.so").apply { writeBytes(gadgetSo()) }
+                push["libgadget.config.so"] = File(ext, "rp-libgadget.config.so")
+                    .apply { writeText(GadgetPatcher.gadgetConfig(gadgetBundle(pkg))) }
+            }
+            for (f in extraLibs) push[f.name] = f
+
+            print("[*] Installing ${push.size} file(s) into $pkg with root...")
+            for ((name, f) in push) synchronized(uploadLock) { upload(f, "$TMP_ROOT/rp-$name") }
+            // one su chain: make the lib dir (compressed apps lack it), copy each file in, then give it
+            // the standard /data/app owner, perms and SELinux context so the app can load it.
+            val mkdir = "mkdir -p '$libDir' && chown system:system '$libDir' && chmod 755 '$libDir' && restorecon '$libDir'"
+            val install = push.keys.joinToString(" && ") { name ->
+                "cp '$TMP_ROOT/rp-$name' '$libDir/$name' && chown system:system '$libDir/$name' && " +
+                    "chmod 644 '$libDir/$name' && restorecon '$libDir/$name'"
+            }
+            val out = shell("su -c \"$mkdir && $install && echo RP_DONE\"; rm -f $TMP_ROOT/rp-*")
+            check(out.contains("RP_DONE")) { "Root install didn't finish: ${out.trim().take(160)}" }
+            print(
+                "[+] Patched $pkg in place — no re-sign, save data kept." +
+                    if (gadget) " Set mode to Gadget, pick $pkg as target, then Launch." else " Relaunch $pkg to load your libraries.",
+            )
+        } finally {
+            inApk.delete()
+            ext.listFiles { f -> f.name.startsWith("rp-") }?.forEach { it.delete() }
         }
     }
 

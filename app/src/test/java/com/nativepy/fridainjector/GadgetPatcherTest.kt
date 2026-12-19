@@ -156,6 +156,21 @@ class GadgetPatcherTest {
         assertEquals("libgadget.so added exactly once", 1, neededNames(twice).count { it == "libgadget.so" })
     }
 
+    @Test fun chainsMultipleNeeded() {
+        // rootPatch adds frida-gadget plus every custom .so by chaining addNeeded; all must survive.
+        var elf = res("test-arm64-b.so")
+        val before = neededNames(elf)
+        val added = listOf("libgadget.so", "libmod1.so", "libmod2.so")
+        for (name in added) elf = GadgetPatcher.addNeeded(elf, name)
+        assertEquals("all appended in order", before + added, neededNames(elf))
+    }
+
+    @Test fun libBytesReadsEntry() {
+        File("build").mkdirs()
+        val input = File("build/libbytes-input.apk").apply { buildApk(this) }
+        assertTrue("extracted bytes match the source .so", GadgetPatcher.libBytes(input, "libmain.so").contentEquals(res("test-arm64-b.so")))
+    }
+
     @Test fun gadgetConfigHasScriptPath() {
         val cfg = GadgetPatcher.gadgetConfig("/data/local/tmp/nfi/bundle.js")
         assertTrue(cfg.contains("\"path\":\"/data/local/tmp/nfi/bundle.js\""))

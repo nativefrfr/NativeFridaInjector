@@ -205,6 +205,12 @@ object GadgetPatcher {
             .map { it.removePrefix("lib/arm64-v8a/") }.toList()
     }
 
+    /** Raw bytes of the arm64 `.so` named [name] (basename) inside [apk]. */
+    fun libBytes(apk: File, name: String): ByteArray = ZipFile(apk).use { z ->
+        val e = z.getEntry("lib/arm64-v8a/$name") ?: error("lib/arm64-v8a/$name isn't in the APK")
+        z.getInputStream(e).use { it.readBytes() }
+    }
+
     /**
      * Writes [outApk] (unsigned) = [inApk] with [targetLib] patched to depend on libgadget.so, the
      * gadget and its config added under lib/arm64-v8a/, the old signature dropped, and the manifest's

@@ -657,6 +657,20 @@ private fun PatchScreen() {
     var loading by remember { mutableStateOf(true) }
     var selected by rememberSaveable { mutableStateOf("") }
     var confirm by remember { mutableStateOf(false) }
+    var customLibs by remember { mutableStateOf<List<java.io.File>>(emptyList()) }
+    var gadget by remember { mutableStateOf(true) }
+    var rootConfirm by remember { mutableStateOf(false) }
+
+    val pickLibs = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        val dir = java.io.File(ctx.filesDir, "customlibs").apply { mkdirs() }
+        val added = uris.mapNotNull { uri ->
+            val name = queryName(ctx, uri)
+            if (!name.endsWith(".so", true)) return@mapNotNull null
+            java.io.File(dir, name).also { f -> ctx.contentResolver.openInputStream(uri)!!.use { inp -> f.outputStream().use { inp.copyTo(it) } } }
+        }
+        customLibs = (customLibs + added).distinctBy { it.name }
+    }
 
     LaunchedEffect(launchableOnly) {
         loading = true
@@ -706,9 +720,51 @@ private fun PatchScreen() {
             }
 
             Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) {
-                Heading("Bake in frida-gadget")
+                Heading("Patch with root (no re-sign)")
                 Text(
-                    "Adds frida-gadget to the app and re-signs it, so your scripts load with no root and no frida-server. " +
+                    "Injects libraries straight into the installed app with su — no uninstall, keeps save data, " +
+                        "same signature. Add your own .so files and/or frida-gadget.",
+                    color = Text2, fontSize = 15.sp, lineHeight = 21.sp, modifier = Modifier.padding(bottom = 10.dp),
+                )
+                Card(Modifier.fillMaxWidth(), pad = 6.dp) {
+                    val shape = RoundedCornerShape(14.dp)
+                    Row(Modifier.fillMaxWidth().press(shape) { gadget = !gadget }.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Include frida-gadget", color = Text1, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                        Switch(checked = gadget, onCheckedChange = { gadget = it }, colors = switchColors())
+                    }
+                    HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = Line)
+                    Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Custom .so files", color = Text1, fontSize = 16.sp)
+                            Text(if (customLibs.isEmpty()) "None added" else "${customLibs.size} added", color = Sage, fontSize = 14.sp)
+                        }
+                        SoftButton("Add .so") { pickLibs.launch(arrayOf("*/*")) }
+                    }
+                    customLibs.forEach { lib ->
+                        HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = Line)
+                        Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(lib.name, color = Text2, fontSize = 14.sp, fontFamily = Mono, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            QuietButton("Remove", tint = Warn) { lib.delete(); customLibs = customLibs.filter { it.name != lib.name } }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FillButton(
+                        if (chosen != null) "Root patch ${chosen.label}" else "Pick an app first",
+                        Modifier.weight(1f), enabled = chosen != null && NFI.connected && NFI.rootGranted && (gadget || customLibs.isNotEmpty()),
+                        icon = Icons.Filled.Create,
+                    ) { rootConfirm = true }
+                    Spacer(Modifier.width(10.dp))
+                    SoftButton(if (NFI.rootGranted) "Root ✓" else "Check root", enabled = NFI.connected) { NFI.requestRoot() }
+                }
+                if (!NFI.connected) Text("Connect in Setup first.", color = Warn, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+                else if (!NFI.rootGranted) Text("Tap \"Check root\" to enable — needs superuser.", color = Warn, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+
+                Spacer(Modifier.height(18.dp))
+                Heading("Bake in frida-gadget (re-sign)")
+                Text(
+                    "No root? This adds frida-gadget and re-signs the app instead, so scripts load with no root and no frida-server. " +
                         "Pick it as your target afterwards, set mode to Gadget, and Launch.",
                     color = Text2, fontSize = 15.sp, lineHeight = 21.sp, modifier = Modifier.padding(bottom = 12.dp),
                 )
@@ -716,10 +772,9 @@ private fun PatchScreen() {
                     if (chosen != null) "Patch & install ${chosen.label}" else "Pick an app first",
                     Modifier.fillMaxWidth(), enabled = chosen != null && NFI.connected, icon = Icons.Filled.Create,
                 ) { confirm = true }
-                if (!NFI.connected) Text("Connect in Setup first.", color = Warn, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
 
                 Spacer(Modifier.height(16.dp))
-                Heading("Before you use it")
+                Heading("Before the re-sign patch")
                 Card(Modifier.fillMaxWidth()) {
                     listOf(
                         "Installing uninstalls the current copy and its save data — back up first.",
@@ -730,11 +785,29 @@ private fun PatchScreen() {
                         "If the install fails, the original is put back automatically.",
                     ).forEach { Text("•  $it", color = Text2, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(vertical = 3.dp)) }
                 }
+
                 Spacer(Modifier.height(16.dp))
                 Console(Modifier.fillMaxWidth().height(220.dp))
             }
         }
     }
+
+    if (rootConfirm && chosen != null) AlertDialog(
+        onDismissRequest = { rootConfirm = false }, containerColor = Surf, shape = RoundedCornerShape(22.dp),
+        title = { Text("Root patch ${chosen.label}?", color = Text1, fontWeight = FontWeight.Bold) },
+        text = {
+            Text(
+                "This uses su to copy " +
+                    (if (gadget) "frida-gadget" else "") +
+                    (if (gadget && customLibs.isNotEmpty()) " and " else "") +
+                    (if (customLibs.isNotEmpty()) "${customLibs.size} custom .so file(s)" else "") +
+                    " into ${chosen.label}'s library folder.\n\nNo uninstall, your save data stays. Approve the superuser prompt on the headset if it appears.",
+                color = Text2, fontSize = 15.sp, lineHeight = 22.sp,
+            )
+        },
+        confirmButton = { FillButton("Patch with root") { rootConfirm = false; NFI.rootPatch(chosen.packageName, customLibs, gadget) } },
+        dismissButton = { QuietButton("Cancel") { rootConfirm = false } },
+    )
 
     if (confirm && chosen != null) AlertDialog(
         onDismissRequest = { confirm = false }, containerColor = Surf, shape = RoundedCornerShape(22.dp),
