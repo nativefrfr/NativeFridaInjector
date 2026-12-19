@@ -40,3 +40,8 @@ Android Studio, or:
 > For use only on apps and devices you own or are authorised to test.
 
 [libadb-android]: https://github.com/MuntashirAkon/libadb-android
+
+
+## Notes
+
+yes i know it looks ai generated. because it is. if other tools add this and people complain it is ai and they use ai. tell them to complain about me, not the other tool's developers. I am the skid here not them. I made this just for me really because i was annoyed to keep plugging my headset into my pc. I will maintain this for however long i feel motivated so dont get angry it it randomly becomes unsupported by frida or deprecated.
