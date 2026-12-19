@@ -86,6 +86,7 @@ object NFI {
     const val BRIDGE_VERSION = "0.14.0" // assets/frida-il2cpp-bridge.js
     const val TMP_ROOT = "/data/local/tmp"
     const val INJECT_BIN = "$TMP_ROOT/frida-inject"
+    const val ESBUILD_BIN = "$TMP_ROOT/esbuild"
     const val DISCORD_NAME = "Native.py"
     const val DISCORD_ID = "1340057337251237948"
     const val REPO_URL = "https://github.com/nativefrfr/NativeFridaInjector"
@@ -224,6 +225,61 @@ object NFI {
         print("[+] Back to the built-in IL2CPP bridge ($BRIDGE_VERSION).")
     }
 
+    // ---------- TypeScript transpiling ----------
+
+    /** Push the bundled esbuild (frida-compile's engine) to the headset. False if we can't. */
+    private fun ensureEsbuild(): Boolean {
+        if (shell("[ -x $ESBUILD_BIN ] && echo OK").contains("OK")) return true
+        return runCatching {
+            val bin = org.tukaani.xz.XZInputStream(ctx.assets.open("esbuild-arm64.xz")).use { it.readBytes() }
+            synchronized(uploadLock) { upload(File(ext, "esbuild").apply { writeBytes(bin) }, ESBUILD_BIN) }
+            shell("chmod 755 $ESBUILD_BIN")
+            shell("[ -x $ESBUILD_BIN ] && echo OK").contains("OK")
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Transpile TypeScript to JS with esbuild on the headset (what frida-compile uses). Returns null
+     * if esbuild isn't available or it rejected the source, so the caller can fall back. Blocking I/O.
+     */
+    private fun esbuildTranspile(code: String): String? {
+        if (!connected || !ensureEsbuild()) return null
+        return runCatching {
+            val inTs = "$TMP_ROOT/nfi_in.ts"
+            synchronized(uploadLock) { upload(File(ext, "nfi_in.ts").apply { writeText(code) }, inTs) }
+            // .ts extension picks the TS loader; tsconfig-raw enables legacy decorators.
+            val cfg = "{\"compilerOptions\":{\"experimentalDecorators\":true}}"
+            val rc = shell("$ESBUILD_BIN '$inTs' --tsconfig-raw='$cfg' --log-level=error " +
+                "> $TMP_ROOT/nfi_out.js 2> $TMP_ROOT/nfi.err; echo RC=$?")
+            if (!rc.contains("RC=0")) {
+                print("[!] esbuild couldn't transpile: " +
+                    shell("cat $TMP_ROOT/nfi.err").lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(200))
+                shell("rm -f $inTs $TMP_ROOT/nfi_out.js $TMP_ROOT/nfi.err")
+                return@runCatching null
+            }
+            val local = File(ext, "nfi_out.js")
+            pullFile("$TMP_ROOT/nfi_out.js", local)
+            shell("rm -f $inTs $TMP_ROOT/nfi_out.js $TMP_ROOT/nfi.err")
+            local.readText().also { local.delete() }
+        }.getOrNull()
+    }
+
+    /** .ts -> JS via esbuild, else the heuristic stripper; null = don't add (reason already logged). */
+    private fun transpile(name: String, code: String): String? {
+        if (!name.endsWith(".ts", true)) return code
+        esbuildTranspile(code)?.let { return it }
+        val js = runCatching { TsStripper.strip(code) }.getOrElse {
+            print("[!] Couldn't convert $name (${it.message ?: "parse error"}). Compile it with frida-compile and add the .js."); return null
+        }
+        TsStripper.leftoverTs(js)?.let {
+            print("[!] $name uses $it the built-in converter can't handle — compile it with frida-compile and add the .js."); return null
+        }
+        return js
+    }
+
+    fun addScriptFile(name: String, code: String) = task("Add script", quiet = true) { transpile(name, code)?.let { addScript(name, it) } }
+    fun setBridgeFile(name: String, code: String) = task("Load bridge", quiet = true) { transpile(name, code)?.let { setIl2cppBridge(it) } }
+
     private val PKG = Regex("^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+$")
 
     // ---------- ADB ----------
@@ -275,6 +331,22 @@ object NFI {
         }
         connected = m.isConnected
         print(if (connected) "[+] Connected." else "[!] Couldn't connect. Turn on Wireless debugging, then pair with a code.")
+        if (connected) autoDetectServer()
+    }
+
+    /**
+     * If Tiramisu's frida-server (tmsvc) is running, switch to Server mode and point the server
+     * setting at it. Tiramisu roots inject locally, so this mainly makes the UI + status match
+     * what's actually running. No-op when tmsvc isn't up or the setting already matches.
+     */
+    fun autoDetectServer() = scope.launch {
+        runCatching {
+            if (!connected || shell("pidof tmsvc").isBlank()) return@launch
+            if (serverName != "tmsvc" || mode != "root") {
+                mode = "root"; serverName = "tmsvc"; serverPort = 29817
+                print("[+] Detected Tiramisu frida-server (tmsvc) — set Server mode to it.")
+            }
+        }
     }
 
     private val connLock = Any()

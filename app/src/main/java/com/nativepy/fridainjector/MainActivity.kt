@@ -465,12 +465,12 @@ private fun ScriptsScreen() {
         uri ?: return@rememberLauncherForActivityResult
         val name = queryName(ctx, uri)
         val raw = ctx.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
-        NFI.addScript(name, maybeTranspile(name, raw))
+        NFI.addScriptFile(name, raw)
     }
     val pickBridge = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
         val raw = ctx.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
-        NFI.setIl2cppBridge(if (queryName(ctx, uri).endsWith(".ts", true)) TsStripper.strip(raw) else raw)
+        NFI.setBridgeFile(queryName(ctx, uri), raw)
     }
 
     Page("Scripts", actions = {
@@ -630,7 +630,7 @@ private fun ScriptsScreen() {
             }
             else FillButton("Add it") {
                 val nm = name.ifBlank { NFI.rawUrl(url).substringAfterLast('/') }
-                NFI.addScript(nm, maybeTranspile(nm.ifBlank { NFI.rawUrl(url) }, preview!!))
+                NFI.addScriptFile(nm, preview!!)
                 onDismiss()
             }
         },
@@ -966,6 +966,11 @@ private fun FridaScreen() {
     val preset = if (custom) "Custom" else presets.first { it.second == NFI.serverPort && it.third == NFI.serverName }.first
     var port by rememberSaveable { mutableStateOf(NFI.serverPort.toString()) }
     var name by rememberSaveable { mutableStateOf(NFI.serverName) }
+    LaunchedEffect(Unit) { NFI.autoDetectServer() }
+    LaunchedEffect(NFI.serverName, NFI.serverPort) {
+        custom = presets.none { it.second == NFI.serverPort && it.third == NFI.serverName }
+        port = NFI.serverPort.toString(); name = NFI.serverName
+    }
 
     val pickInject = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
@@ -1222,8 +1227,6 @@ private fun UpdateDialog(rel: Updater.Release, onUpdate: () -> Unit, onLater: ()
 
 /* -------------------------------- util --------------------------------- */
 
-private fun maybeTranspile(name: String, code: String): String =
-    if (name.endsWith(".ts", true)) TsStripper.strip(code) else code
 
 private fun queryName(ctx: android.content.Context, uri: Uri): String {
     var name = uri.lastPathSegment ?: "script.js"

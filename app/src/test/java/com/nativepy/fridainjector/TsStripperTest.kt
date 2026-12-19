@@ -41,4 +41,24 @@ class TsStripperTest {
         assertTrue(out.contains("\"http://x:1\""))
         same("const u = \"http://x:1\"; function g(p) {}", out)
     }
+
+    @Test fun rewritesEnumToObject() {
+        same("const Color = Object.freeze({ Red: 0, Green: 1, Blue: 2, })",
+            TsStripper.strip("enum Color { Red, Green, Blue }"))
+    }
+
+    @Test fun removesDecoratorsAndClassModifiersAndGenerics() {
+        same("class Foo { bar() {} }", TsStripper.strip("@injectable()\nclass Foo { bar(): void {} }"))
+        same("class A { x = 1; }", TsStripper.strip("class A { private readonly x: number = 1; }"))
+        same("const fn = new NativeFunction(p, 'int', []);",
+            TsStripper.strip("const fn = new NativeFunction<number>(p, 'int', []);"))
+    }
+
+    @Test fun leftoverTsFlagsWhatCannotBeStripped() {
+        // things the stripper can't safely handle -> caller refuses instead of injecting bad JS
+        assertTrue(TsStripper.leftoverTs(TsStripper.strip("class A { constructor(private x) {} }")) != null)
+        assertTrue(TsStripper.leftoverTs(TsStripper.strip("abstract class A { abstract foo(): void; }")) != null)
+        // clean output isn't flagged
+        assertEquals(null, TsStripper.leftoverTs("const x = 1; function f(a) { return a; }"))
+    }
 }
