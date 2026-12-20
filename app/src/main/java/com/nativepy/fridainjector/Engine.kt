@@ -560,6 +560,28 @@ object NFI {
         } catch (e) {} })();
     """.trimIndent() + "\n"
 
+    /**
+     * Each script is wrapped in a `(function(){ ... })()` below, where a top-level ESM `import` is a
+     * SyntaxError that breaks the whole bundle. The frida-il2cpp / frida-java bridges are prepended as
+     * globals, so a transpiled .ts script's leading `import "frida-il2cpp-bridge"` (and the like) is dead
+     * weight: drop the leading run of import lines and let the globals resolve.
+     * shortcut: single-line leading imports only; a script with mid-file or multi-line imports still needs
+     * frida-compile (and the UI already points there).
+     */
+    private fun dropLeadingImports(code: String): String {
+        val lines = code.lines()
+        var i = 0; var sawImport = false
+        while (i < lines.size) {
+            val t = lines[i].trim()
+            when {
+                t.startsWith("import ") && !t.startsWith("import(") -> { sawImport = true; i++ }
+                t.isEmpty() || t.startsWith("//") -> i++
+                else -> break
+            }
+        }
+        return if (sawImport) lines.drop(i).joinToString("\n") else code
+    }
+
     fun bundle(extra: String?): String = buildString {
         append("// NativeFridaInjector bundle - by $DISCORD_NAME\n")
         append(LOGCAT_SHIM)
@@ -571,7 +593,7 @@ object NFI {
             listOfNotNull(extra?.takeIf { it.isNotBlank() }?.let { "Executor" to it })
         for ((name, code) in parts) {
             val q = JSONObject.quote(name)
-            append("\n// ===== $name =====\n(function () {\ntry {\n$code\n} catch (e) { console.error('[NFI] ' + $q + ' failed: ' + (e.stack || e)); }\n})();\n")
+            append("\n// ===== $name =====\n(function () {\ntry {\n${dropLeadingImports(code)}\n} catch (e) { console.error('[NFI] ' + $q + ' failed: ' + (e.stack || e)); }\n})();\n")
             append("console.log('[NFI] loaded ' + $q);\n")
         }
     }
